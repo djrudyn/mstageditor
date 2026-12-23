@@ -4,7 +4,7 @@ import os, re, shutil, tempfile
 import mutagen
 from dataclasses import dataclass, field
 
-from mutagen.id3 import (ID3, ID3NoHeaderError, TIT2, TPE1, TALB, TPE2, TDRC, TRCK,
+from mutagen.id3 import (TBPM, TKEY, ID3, ID3NoHeaderError, TIT2, TPE1, TALB, TPE2, TDRC, TRCK,
                          TCON, COMM, TPE4, TIT1, GRP1, TPUB, POPM, APIC)
 from mutagen.mp3 import MP3
 from mutagen.mp4 import MP4, MP4Cover, MP4FreeForm
@@ -12,11 +12,11 @@ from mutagen.asf import ASF, ASFByteArrayAttribute
 
 # Display order & labels used by the UI.
 FIELDS = ["title", "artist", "album", "albumartist", "year", "tracknumber",
-          "genre", "comment", "remixer", "grouping", "label", "rating"]
+          "genre", "comment", "remixer", "grouping", "label", "bpm", "key", "rating"]
 LABELS = {"title": "Title", "artist": "Artist", "album": "Album",
           "albumartist": "Album Artist", "year": "Year", "tracknumber": "Track Number",
           "genre": "Genre", "comment": "Comment", "remixer": "Remixer",
-          "grouping": "Grouping", "label": "Label", "rating": "Rating"}
+          "grouping": "Grouping", "label": "Label", "bpm": "BPM", "key": "Key", "rating": "Rating"}
 SUPPORTED = (".mp3", ".m4a", ".mp4", ".aac", ".wma", ".asf")
 POPM_EMAIL = "Windows Media Player 9 Series"  # what Windows/MusicBee/most tools use
 
@@ -70,7 +70,7 @@ class Track:
 # ---------------------------------------------------------------- MP3 / ID3
 _ID3_TEXT = {"title": TIT2, "artist": TPE1, "album": TALB, "albumartist": TPE2,
              "year": TDRC, "tracknumber": TRCK, "genre": TCON, "remixer": TPE4,
-             "label": TPUB}
+             "label": TPUB, "bpm": TBPM, "key": TKEY}
 
 def _read_id3(path):
     out = {k: "" for k in FIELDS}; cover = None; mime = "image/jpeg"
@@ -131,7 +131,7 @@ def _write_id3(path, tags, cover, mime):
 _FF = "----:com.apple.iTunes:"
 _MP4 = {"title": "\xa9nam", "artist": "\xa9ART", "album": "\xa9alb", "albumartist": "aART",
         "year": "\xa9day", "genre": "\xa9gen", "comment": "\xa9cmt", "grouping": "\xa9grp"}
-_MP4_FF = {"remixer": _FF + "REMIXER", "label": _FF + "LABEL", "rating": _FF + "RATING"}
+_MP4_FF = {"remixer": _FF + "REMIXER", "label": _FF + "LABEL", "rating": _FF + "RATING", "key": _FF + "initialkey"}
 
 def _read_mp4(path):
     out = {k: "" for k in FIELDS}; m = MP4(path); t = m.tags or {}
@@ -140,6 +140,7 @@ def _read_mp4(path):
     out["year"] = out["year"][:4]
     for k, a in _MP4_FF.items():
         if a in t and t[a]: out[k] = bytes(t[a][0]).decode("utf-8", "replace")
+    if "tmpo" in t and t["tmpo"]: out["bpm"] = str(t["tmpo"][0])
     if "trkn" in t and t["trkn"]:
         n, tot = t["trkn"][0]; out["tracknumber"] = f"{n}/{tot}" if tot else (str(n) if n else "")
     cover = mime = None
@@ -163,6 +164,10 @@ def _write_mp4(path, tags, cover, mime):
         t.pop(a, None)
         v = str(_stars(tags[k]) or "") if k == "rating" else tags.get(k)
         if v: t[a] = [MP4FreeForm(v.encode("utf-8"))]
+    t.pop("tmpo", None)
+    try:
+        if tags.get("bpm"): t["tmpo"] = [int(round(float(tags["bpm"])))]   # MP4 stores whole-number BPM
+    except ValueError: pass
     t.pop("trkn", None)
     tr = _parse_track(tags.get("tracknumber"))
     if tr: t["trkn"] = [tr]
@@ -176,7 +181,8 @@ def _write_mp4(path, tags, cover, mime):
 _ASF = {"title": "Title", "artist": "Author", "album": "WM/AlbumTitle",
         "albumartist": "WM/AlbumArtist", "year": "WM/Year", "tracknumber": "WM/TrackNumber",
         "genre": "WM/Genre", "comment": "Description", "remixer": "WM/ModifiedBy",
-        "grouping": "WM/ContentGroupDescription", "label": "WM/Publisher"}
+        "grouping": "WM/ContentGroupDescription", "label": "WM/Publisher",
+        "bpm": "WM/BeatsPerMinute", "key": "WM/InitialKey"}
 
 def _asf_pic_parse(b):
     import struct

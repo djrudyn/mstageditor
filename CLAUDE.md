@@ -6,39 +6,46 @@ proprietary code or assets.
 
 ## Stack
 - Python 3.11+, **mutagen** (tags), **PySide6** (Qt 6 GUI), **httpx** (async HTTP), **pytest**.
-- Packaging: **py2app** (`setup.py`) -> `dist/Tagger.app`.
+- Packaging: **PyInstaller** via `build_dmg.sh` -> `dist/MS Tag Editor.app` + `dist/MSTagEditor.dmg` (ad-hoc signed).
+  CI: `.github/workflows/build-dmg.yml` builds Intel (`macos-15-intel`) and Apple Silicon (`macos-14`) DMGs.
+- Target user machine: **Intel MacBook (x86_64)**, Python 3.12 from python.org (no Homebrew available).
 - ffmpeg is only needed by the test-suite to generate sample audio.
 
 ## Commands
 ```bash
-pip install -r requirements.txt
+source .venv/bin/activate && python -m pip install -r requirements.txt
 python app.py [files/folders]                  # run GUI
-QT_QPA_PLATFORM=offscreen pytest -q -p no:asyncio   # all tests (no network needed)
-python setup.py py2app                         # build macOS .app (on a Mac)
+QT_QPA_PLATFORM=offscreen python -m pytest -q -p no:asyncio   # all tests (no network; ffmpeg needed for sample audio)
+./build_dmg.sh                                 # build .app + DMG (on a Mac)
 ```
 
 ## Layout
 | Path | Purpose |
 |---|---|
-| `tagcore.py` | Format-independent tag model (`Track`), read/write MP3 (ID3), M4A (MP4 atoms), WMA (ASF); safe save, backups, rename-from-tags |
+| `tagcore.py` | Format-independent tag model (`Track`), read/write MP3 (ID3), M4A (MP4 atoms), WMA (ASF); safe save, rename-from-tags (`format_name` uses `%Label%` patterns) |
+| `textcase.py` | Case Fix: smart Title Case (keeps DJ/VIP/UK/II/AC/DC, McCartney, lower-case feat./vs./x) and ALL CAPS |
 | `serato.py` | **Read-only** Serato parser: GEOB `Serato Markers2` (cues, loops, colour, BPM lock) and legacy `Serato Markers_` |
 | `lookup/` | Online identification: `normalize` (title/version/filename parsing), `scoring` (confidence), `releases` (original-year + artwork priority), `sources` (MusicBrainz, Cover Art Archive, iTunes, Discogs), `http` (rate limit, retry, sqlite/disk cache), `service` (orchestration), `config` |
-| `app.py` | PySide6 GUI: table, Tags / Lookup / Serato tabs, async `LookupWorker` (QThread + asyncio) |
+| `app.py` | PySide6 GUI: track table (checkbox column, movable/resizable columns persisted in QSettings), Tags / Lookup / Serato tabs, `CaseFixDialog`, drag-and-drop `RenameDialog` (block palette → pattern, presets), async `LookupWorker` (QThread + asyncio) |
+| `build_dmg.sh` | One-command macOS build: venv → tests → PyInstaller .app → ad-hoc codesign → DMG with Applications link |
 | `tests/` | pytest; `test_lookup.py` contains `FakeNet`, a fake MusicBrainz/CAA/iTunes server via `httpx.MockTransport` |
 
 ## Invariants — do not break
 1. **Never write to a file except on an explicit user Save.** Lookup/Apply only change in-memory `Track.tags`.
-2. **Safe writes**: `tagcore.save` tags a temp copy in the same folder, re-reads it, then `os.replace`. Optional backup to `.tagger-backup/`.
-3. **Preserve unrelated metadata**: only managed frames are rewritten. Serato GEOB frames, TBPM, TKEY, UFID, TXXX must survive byte-for-byte (tested). Keep the file's ID3 version (Serato writes v2.4); new tags get v2.3; call `update_to_v23()` before saving v2.3 so TDRC becomes TYER.
-4. **Serato data is read-only.** Format is reverse-engineered (community docs, e.g. Holzhaus/serato-tags); do not write it without real-file test fixtures.
+2. **Safe writes**: `tagcore.save` tags a temp copy in the same folder, re-reads it, then `os.replace`. The UI backup option was removed at the user's request (`tagcore.backup()` still exists, unused by the UI).
+   Before saving, `MainWindow._commit_pending_edits()` commits any open cell editor and offers to Apply side-panel edits — otherwise a late edit lands after the save and the row stays red.
+3. **Preserve unrelated metadata**: only managed frames are rewritten. Serato GEOB frames, UFID, TXXX must survive byte-for-byte (tested). TBPM/TKEY are now *managed* fields (BPM/Key), rewritten with the same value unless edited. Keep the file's ID3 version (Serato writes v2.4); new tags get v2.3; call `update_to_v23()` before saving v2.3 so TDRC becomes TYER.
+4. **Serato cue/loop data is read-only.** The Serato tab edits only standard ID3 fields (BPM, Key, Remixer, Grouping, Label). Format is reverse-engineered (community docs, e.g. Holzhaus/serato-tags); do not write it without real-file test fixtures.
 5. **Original year**: earliest dated, official, non-compilation, non-DJ-mix release of the *matched recording*. Remixes/live versions are separate recordings → their own year. If not established, the year is `None` and shown as **"Unknown"** — never guess, never write "Unknown" to a file. iTunes dates are never used as the original year.
 6. **Version safety**: a remix/extended/live/club mismatch caps the score at `mismatch_cap` (< medium threshold), so it is never auto-applied. Low-confidence ("manual") matches are only applied after the user picks one in *View Alternative Matches*.
-7. **Row colours**: blue = loaded/nothing to save, red = unsaved changes, green = saved (`Track.status`).
+7. **Row colours**: blue = loaded/nothing to save, red = unsaved changes, green = saved (`Track.status`). Editing a cell to its current value must not turn it red (`TrackModel.setData`).
+9. **Targets**: batch actions (Lookup, Apply Metadata, Case Fix, Rename, Revert) act on *checked* rows if any are checked, otherwise on highlighted rows (`MainWindow.targets()`). Side-panel **Apply** buttons appear only when a field differs from what was loaded, and apply only the changed fields.
 8. **MusicBrainz etiquette**: ≤1 req/s, meaningful User-Agent (`LookupConfig.user_agent` — set a real contact before release), honour 503/Retry-After. Cache everything (`~/Library/Caches/Tagger`).
 
 ## Field mapping (UI label → storage)
 Title, Artist, Album, Album Artist, Year, Track Number, Genre, Comment, Remixer (TPE4 / ©… REMIXER / WM/ModifiedBy),
 Grouping (TIT1 + GRP1 / ©grp / WM/ContentGroupDescription), Label (TPUB / LABEL / WM/Publisher),
+BPM (TBPM / tmpo, integer / WM/BeatsPerMinute), Key (TKEY / ----:initialkey / WM/InitialKey),
 Rating 0–5 (POPM / RATING / WM/SharedUserRating). Disc number/total intentionally not shown.
 
 ## Config
@@ -52,6 +59,9 @@ weights, rate intervals, timeouts, cache TTL. Discogs token via env `DISCOGS_TOK
   (see `test_many_unmerged_compilation_copies`).
 
 ## Known gaps / next steps
-- Not verified on real Serato-exported files or on macOS hardware (py2app build, signing, notarisation).
+- The user has run the app and tests on their Intel Mac. The DMG has not been built on a Mac by us yet: `build_dmg.sh` was only validated by a PyInstaller build + launch on Linux.
+- Not verified on real Serato-exported files. Serato may prefer BPM from its own analysis data (GEOB `Serato Autotags`) over TBPM.
+- Drag-and-drop between rename palettes and the pattern box isn't covered by automated tests (only double-click adds are).
+- DMG is ad-hoc signed only: a downloaded copy needs right-click → Open the first time; a local build doesn't.
 - Live MusicBrainz validation was limited by rate-limiting from the dev sandbox.
 - Ideas: AcoustID fingerprinting (chromaprint) for files with no usable tags; write TDOR/TORY original-date frame; batch progress bar/cancel; Serato cue writing (needs real fixtures).

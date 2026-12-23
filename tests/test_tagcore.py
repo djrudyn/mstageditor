@@ -17,7 +17,7 @@ def sample(request, tmp_path):
     return p
 
 VALS = dict(title="T", artist="Ar", album="Al", albumartist="AA", year="2021", tracknumber="3/10",
-            genre="House", comment="c", remixer="Rmx", grouping="Grp", label="Lbl", rating="4")
+            genre="House", comment="c", remixer="Rmx", grouping="Grp", label="Lbl", bpm="124", key="8A", rating="4")
 
 def test_roundtrip_and_status(sample):
     t = tc.load(sample); assert t.status == "loaded"          # blue
@@ -58,8 +58,9 @@ def test_gui_colors(sample, monkeypatch):
     import app
     QApplication.instance() or QApplication([])
     w = app.MainWindow(); w.load_paths([sample]); m = w.model
-    col = lambda: m.data(m.index(0, 1), Qt.ForegroundRole).color().name()
+    ti = app.COLS.index("title")
+    col = lambda: m.data(m.index(0, ti), Qt.ForegroundRole).color().name()
     assert col() == "#1e5bd8"
-    m.setData(m.index(0, 1), "New"); assert col() == "#d32f2f"
+    m.setData(m.index(0, ti), "New"); assert col() == "#d32f2f"
     w.save(); assert col() == "#2e7d32"
-    assert m.headerData(5, Qt.Horizontal) == "Year"
+    assert m.headerData(app.COLS.index("year"), Qt.Horizontal) == "Year"

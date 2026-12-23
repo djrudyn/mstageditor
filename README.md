@@ -9,10 +9,14 @@ correct artwork from MusicBrainz, the Cover Art Archive, Discogs and iTunes.
 ## Features
 - Load files and folders (including drag and drop) into an editable tag table. You can edit many tracks at once from the side panel.
 - **Row colours:** blue = loaded, red = unsaved edits, green = saved.
-- **Fields:** Title, Artist, Album, Album Artist, Year, Track Number, Genre, Comment, **Remixer, Grouping, Label, Rating**
+- **Checkbox column** to pick tracks for batch actions (click the ☑ header to check or uncheck all). **Drag column headers** to re-arrange and drag their edges to resize; the layout is remembered.
+- The side-panel **Apply** button appears only when you've changed something, and applies only the fields you changed.
+- **Case Fix** (toolbar): Title Case (default) or ALL CAPS on the fields you choose, with a preview.
+- **Rename from Tags** (toolbar): drag tag blocks (Artist, Title, Track Number, ...) and separators into a pattern, preview the new names, and save presets.
+- **Fields:** Title, Artist, Album, Album Artist, Year, Track Number, Genre, Comment, **Remixer, Grouping, Label, BPM, Key, Rating**
 - Cover art: shown, replaced or removed. Rename files from tags (%Track Number% - %Artist% - %Title%).
-- **Safe saves:** files are only written when you click Save. The app writes a temporary copy, checks it, then swaps it in. It can also back up the original to `.tagger-backup/` first.
-- **Serato (read-only):** hot cues (slot, time, name, colour), saved loops, track colour, BPM lock, BPM and key, from `Serato Markers2` and the older `Serato Markers_`. Saving tags never changes Serato's data.
+- **Safe saves:** files are only written when you click Save. The app writes a temporary copy, checks it, then swaps it in.
+- **Serato (read-only):** hot cues (slot, time, name, colour), saved loops, track colour, BPM lock, BPM and key, from `Serato Markers2` and the older `Serato Markers_`. The Serato tab lets you edit BPM, Key, Remixer, Grouping and Label; its cue table has movable, resizable columns and is sized to its rows. Saving tags never changes Serato's cue data.
 - **Online lookup** (Lookup tab): Lookup Metadata · Find Album Artwork · View Alternative Matches · Apply Metadata · Save Changes
 
 ## How the lookup works
@@ -35,11 +39,13 @@ QT_QPA_PLATFORM=offscreen pytest -q -p no:asyncio
 ```
 Before using MusicBrainz heavily, set a real contact address in `user_agent` in the config (MusicBrainz asks for this).
 
-## Package as an .app
+## Build the DMG installer (on your Mac)
 ```bash
-pip install py2app && python setup.py py2app     # -> dist/Tagger.app
-codesign --deep --force -s - dist/Tagger.app     # ad-hoc sign; use a Developer ID + notarytool to distribute
+cd ~/mstageditor
+./build_dmg.sh            # -> dist/MSTagEditor.dmg
+open dist/MSTagEditor.dmg # drag "MS Tag Editor" onto Applications
 ```
+The script uses python.org's Python 3.12 (no Homebrew needed). It creates its own build environment, runs the tests, builds the app with PyInstaller, signs it ad hoc and makes the DMG. A DMG you build yourself opens normally. A copy downloaded from elsewhere (e.g. from GitHub Actions: **Actions → Build macOS DMG → Run workflow**) needs **right-click → Open** the first time, because it isn't notarised.
 
 ## Where each field is stored
 | Field | MP3 (ID3) | M4A | WMA |
@@ -48,11 +54,13 @@ codesign --deep --force -s - dist/Tagger.app     # ad-hoc sign; use a Developer 
 | Remixer | TPE4 | ----:com.apple.iTunes:REMIXER | WM/ModifiedBy |
 | Grouping | TIT1 (+GRP1) | ©grp | WM/ContentGroupDescription |
 | Label | TPUB | ----:com.apple.iTunes:LABEL | WM/Publisher |
+| BPM | TBPM | tmpo (whole numbers) | WM/BeatsPerMinute |
+| Key | TKEY | ----:com.apple.iTunes:initialkey | WM/InitialKey |
 | Rating 0–5 | POPM | ----:com.apple.iTunes:RATING | WM/SharedUserRating |
 | Artwork | APIC (front cover) | covr | WM/Picture |
 
 ## Not verified yet
-- Built and tested on Linux with the Qt offscreen renderer, **not on a Mac**. The .app build, signing and the native look haven't been tried.
+- You've run the app and tests on your Intel Mac. `build_dmg.sh` was only checked with a PyInstaller build on Linux, so the first real DMG build happens on your Mac.
 - The Serato parser is based on community reverse-engineering and tested with files built to that format, **not files exported by Serato itself**. Please test with your own tracks.
 - Live MusicBrainz testing was limited because MusicBrainz rate-limits the shared IP of the build environment. The automated tests use a fake server.
 

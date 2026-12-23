@@ -1,0 +1,25 @@
+name: Build macOS DMG
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+jobs:
+  dmg:
+    strategy:
+      matrix:
+        include:
+          - runner: macos-15-intel   # Intel (x86_64) build - for Intel MacBooks
+            arch: intel
+          - runner: macos-14         # Apple Silicon (arm64) build
+            arch: apple-silicon
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: brew install ffmpeg || true
+      - run: chmod +x build_dmg.sh && ./build_dmg.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MSTagEditor-${{ matrix.arch }}
+          path: dist/MSTagEditor.dmg
