@@ -80,3 +80,64 @@ def test_v23_file_gets_tyer(tmp_path):
 def test_unknown_year_not_written(tmp_path):
     p = mp3(tmp_path); t = tc.load(p); t.tags["year"] = "Unknown"; tc.save(t)
     assert tc.load(p).tags["year"] == ""
+
+
+# ---------------------------------------------------------------- cue renaming
+import pytest
+
+def test_rename_cue_preserves_everything_else(tmp_path):
+    p = serato_file(tmp_path)
+    old = ID3(p); before = {g.desc: g.data for g in old.getall("GEOB")}
+    legacy_like = serato.read(p)
+    t = tc.load(p); t.cue_renames = {3: "Big Drop ✨"}
+    assert t.status == "modified"
+    tc.save(t)
+    assert t.status == "saved" and t.cue_renames == {}
+    d = serato.read(p)
+    assert [(c.index, c.position_ms, c.color, c.name) for c in d.cues] == [(0, 1234, "#cc0000", "Intro"), (3, 65432, "#00cc00", "Big Drop ✨")]
+    assert d.loops == legacy_like.loops and d.track_color == legacy_like.track_color and d.bpm_lock == legacy_like.bpm_lock
+    after = {g.desc: g.data for g in ID3(p).getall("GEOB")}
+    assert after["Serato BeatGrid"] == before["Serato BeatGrid"]
+    assert len(after["Serato Markers2"]) == len(before["Serato Markers2"])
+    assert tc.load(p).tags == t.tags and ID3(p).version[1] == 4
+    assert os.listdir(os.path.join(os.path.dirname(p), tc.BACKUP_DIR))            # original kept
+
+def test_rename_only_changes_name_bytes():
+    d = serato.build_markers2(cues=[(0, 1, "cc0000", "A"), (1, 2, "00cc00", "B")], loops=[(0, 5, 9, "L")])
+    new = serato.rename_cues_payload(d, {1: "Bee"})
+    e1, t1, _ = serato._m2_split(d); e2, t2, _ = serato._m2_split(new)
+    assert t1 == t2 and [n for n, _ in e1] == [n for n, _ in e2]
+    for (n, b1), (_, b2) in zip(e1, e2):
+        if n == "CUE" and b1[1] == 1: assert b2[:12] == b1[:12] and b2[12:] == b"Bee\x00"
+        else: assert b1 == b2
+    assert serato.rename_cues_payload(d, {}) == d                                      # no-op is byte-identical
+
+def test_unreproducible_encoding_refuses_and_leaves_file(tmp_path):
+    p = mp3(tmp_path); id3 = ID3(p)
+    good = serato.build_markers2(cues=[(i, 1000 * i, "cc0000", "X") for i in range(4)])
+    text = good[2:].split(b"\x00", 1)[0]
+    assert b"\n" in text
+    text = text.replace(b"\n", b"\r\n")                                                     # unusual line endings
+    odd = (b"\x01\x01" + text).ljust(470, b"\x00")
+    id3.add(GEOB(encoding=0, mime="application/octet-stream", desc="Serato Markers2", data=odd)); id3.save()
+    assert serato.read(p).cues[0].name == "X"                                          # still readable
+    ok, why = serato.can_rename(p); assert not ok and "renaming disabled" in why
+    raw_before = open(p, "rb").read()
+    t = tc.load(p); t.cue_renames = {0: "Y"}
+    with pytest.raises(serato.SeratoWriteError): tc.save(t)
+    assert open(p, "rb").read() == raw_before and t.status == "modified"
+    assert not [f for f in os.listdir(tmp_path) if f.startswith(".tagtmp")]
+
+def test_missing_cue_slot_errors(tmp_path):
+    d = serato.build_markers2(cues=[(0, 1, "cc0000", "A")])
+    with pytest.raises(serato.SeratoWriteError): serato.rename_cues_payload(d, {5: "nope"})
+
+def test_clean_cue_name():
+    assert serato.clean_cue_name("  Drop\n\t ") == "Drop"
+    assert len(serato.clean_cue_name("x" * 200).encode()) == serato.MAX_CUE_NAME
+
+def test_rename_longer_name_grows_frame():
+    d = serato.build_markers2(cues=[(i, i * 1000, "cc0000", "c") for i in range(8)])
+    new = serato.rename_cues_payload(d, {i: "A much longer cue name " + str(i) for i in range(8)})
+    o = serato.SeratoData(); serato.parse_markers2(new, o)
+    assert [c.name for c in o.cues] == ["A much longer cue name " + str(i) for i in range(8)] and not o.warnings

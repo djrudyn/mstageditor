@@ -16,7 +16,7 @@ correct artwork from MusicBrainz, the Cover Art Archive, Discogs and iTunes.
 - **Fields:** Title, Artist, Album, Album Artist, Year, Track Number, Genre, Comment, **Remixer, Grouping, Label, BPM, Key, Rating**
 - Cover art: shown, replaced or removed. Rename files from tags (%Track Number% - %Artist% - %Title%).
 - **Safe saves:** files are only written when you click Save. The app writes a temporary copy, checks it, then swaps it in.
-- **Serato (read-only):** hot cues (slot, time, name, colour), saved loops, track colour, BPM lock, BPM and key, from `Serato Markers2` and the older `Serato Markers_`. The Serato tab lets you edit BPM, Key, Remixer, Grouping and Label; its cue table has movable, resizable columns and is sized to its rows. Saving tags never changes Serato's cue data.
+- **Serato (read-only):** hot cues (slot, time, name, colour), saved loops, track colour, BPM lock, BPM and key, from `Serato Markers2` and the older `Serato Markers_`. The Serato tab lets you edit BPM, Key, Remixer, Grouping and Label; its cue table has movable, resizable columns and is sized to its rows. **Cue names can be renamed:** double-click a name and click Save. Only the name changes; positions, colours and loops are kept exactly, and the original file is backed up to `.tagger-backup/` first. Ordinary tag saves never change Serato's cue data.
 - **Online lookup** (Lookup tab): Lookup Metadata · Find Album Artwork · View Alternative Matches · Apply Metadata · Save Changes
 
 ## How the lookup works
@@ -61,7 +61,7 @@ The script uses python.org's Python 3.12 (no Homebrew needed). It creates its ow
 
 ## Not verified yet
 - You've run the app and tests on your Intel Mac. `build_dmg.sh` was only checked with a PyInstaller build on Linux, so the first real DMG build happens on your Mac.
-- The Serato parser is based on community reverse-engineering and tested with files built to that format, **not files exported by Serato itself**. Please test with your own tracks.
+- The Serato parser and cue renaming are based on community reverse-engineering and tested with files built to that format, **not files exported by Serato itself**. Try renaming on a few copies first and check them in Serato (you may need to reload the track or use *Rescan ID3 Tags*).
 - Live MusicBrainz testing was limited because MusicBrainz rate-limits the shared IP of the build environment. The automated tests use a fake server.
 
 See `CLAUDE.md` for the architecture and the rules contributors must follow.

@@ -53,10 +53,11 @@ class Track:
     proposal: dict | None = None                  # editable artist/title/album/year from the chosen match
     proposal_art: object = None                   # lookup.Artwork
     manual_choice: bool = False                   # user picked a candidate explicitly
+    cue_renames: dict = field(default_factory=dict)  # {serato cue index: new name}, written on Save
 
     @property
     def dirty(self) -> bool:
-        return self.tags != self.original or self.cover != self.original_cover
+        return self.tags != self.original or self.cover != self.original_cover or bool(self.cue_renames)
 
     @property
     def status(self) -> str:
@@ -263,12 +264,16 @@ def save(track: Track, make_backup: bool = False):
     """Safe write: tag a temp copy in the same folder, verify, then atomically replace.
     Only called on an explicit user Save. make_backup keeps a copy of the original first."""
     _, w = _handlers(track.ext)
-    if make_backup: backup(track.path)
+    if track.cue_renames and track.ext != ".mp3": raise ValueError("cue renaming is only supported for MP3")
+    if make_backup or track.cue_renames: backup(track.path)   # Serato edits always keep the original
     d = os.path.dirname(os.path.abspath(track.path))
     fd, tmp = tempfile.mkstemp(prefix=".tagtmp-", suffix=track.ext, dir=d); os.close(fd)
     try:
         shutil.copy2(track.path, tmp)
         w(tmp, track.tags, track.cover, track.cover_mime)
+        if track.cue_renames:
+            import serato
+            serato.apply_cue_renames(tmp, track.cue_renames)   # only the Markers2 cue names change
         _handlers(track.ext)[0](tmp)            # re-read to verify the file is still valid
         os.replace(tmp, track.path)
     except BaseException:
@@ -277,6 +282,7 @@ def save(track: Track, make_backup: bool = False):
     fresh = load(track.path)
     track.tags, track.original = dict(fresh.tags), dict(fresh.tags)
     track.cover = track.original_cover = fresh.cover
+    track.cue_renames = {}
     track.saved_once = True
 
 def scan(paths):

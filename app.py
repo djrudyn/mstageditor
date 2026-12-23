@@ -407,8 +407,12 @@ class MainWindow(QMainWindow):
         self.serato_apply = QPushButton("Apply"); self.serato_apply.setStyleSheet("font-weight:bold")
         self.serato_apply.clicked.connect(self.apply_serato); self.serato_apply.setVisible(False)
         lay.addWidget(self.serato_apply)
-        lay.addWidget(QLabel("<b>Cue points & loops</b> <small>(read from Serato data, read-only)</small>"))
+        lay.addWidget(QLabel("<b>Cue points & loops</b>"))
+        self.cue_hint = QLabel(""); self.cue_hint.setWordWrap(True); lay.addWidget(self.cue_hint)
         self.cue_tree = QTreeWidget(); self.cue_tree.setHeaderLabels(["Type", "#", "Time", "Name", "Colour"])
+        self.cue_tree.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
+                                      | QAbstractItemView.SelectedClicked)
+        self.cue_tree.itemChanged.connect(self._cue_name_edited); self._filling_cues = False
         self.cue_tree.setRootIsDecorated(False); self.cue_tree.setAlternatingRowColors(True)
         h = self.cue_tree.header(); h.setSectionsMovable(True); h.setSectionResizeMode(QHeaderView.Interactive)
         h.setStretchLastSection(True)
@@ -508,7 +512,11 @@ class MainWindow(QMainWindow):
 
     # ---- Serato tab
     def show_serato(self, t):
-        self.cue_tree.clear(); self._serato_initial = {}
+        self._filling_cues = True
+        try: self._show_serato(t)
+        finally: self._filling_cues = False
+    def _show_serato(self, t):
+        self.cue_tree.clear(); self._serato_initial = {}; self._cue_track = t; self.cue_hint.setText("")
         sel = [self.model.tracks[r] for r in self.rows()]
         for k, e in self.serato_edit.items():
             vals = {x.tags.get(k, "") for x in sel}
@@ -526,13 +534,36 @@ class MainWindow(QMainWindow):
             self.serato_info.setText(f"Track colour: {d.track_color or '–'}   BPM lock: {'on' if d.bpm_lock else 'off'}\n"
                                      f"Source: {d.source or '–'} · {len(d.cues)} cue(s), {len(d.loops)} loop(s)"
                                      + (f"\nWarnings: {'; '.join(d.warnings)}" if d.warnings else ""))
+        ok, why = serato.can_rename(t.path) if d.cues else (False, "")
+        if d.cues:
+            self.cue_hint.setText("<small>Double-click a cue name to rename it. Click Save to write "
+                                  "(a backup of the original is kept in .tagger-backup).</small>" if ok
+                                  else f"<small style='color:#b00'>Renaming unavailable: {why}</small>")
         for c in d.cues:
-            it = QTreeWidgetItem(["Cue", str(c.index + 1), c.time, c.name, c.color])
-            it.setBackground(4, QBrush(QColor(c.color))); self.cue_tree.addTopLevelItem(it)
+            pending = t.cue_renames.get(c.index)
+            it = QTreeWidgetItem(["Cue", str(c.index + 1), c.time, pending if pending is not None else c.name, c.color])
+            it.setData(0, Qt.UserRole, c.index); it.setData(3, Qt.UserRole, c.name)
+            it.setBackground(4, QBrush(QColor(c.color)))
+            if ok: it.setFlags(it.flags() | Qt.ItemIsEditable)
+            if pending is not None:
+                f = it.font(3); f.setItalic(True); it.setFont(3, f); it.setForeground(3, QBrush(STATUS_COLORS["modified"]))
+            self.cue_tree.addTopLevelItem(it)
         for l in d.loops:
             self.cue_tree.addTopLevelItem(QTreeWidgetItem(["Loop", str(l.index + 1),
                 f"{serato.fmt_ms(l.start_ms)} → {serato.fmt_ms(l.end_ms)}", l.name + (" 🔒" if l.locked else ""), l.color]))
         fit_tree_height(self.cue_tree)
+    def _cue_name_edited(self, it, col):
+        """Only the Name column of Cue rows is editable; everything else reverts."""
+        if self._filling_cues or col != 3 or it.data(0, Qt.UserRole) is None: return
+        t = self._cue_track
+        if t is None: return
+        idx, original = it.data(0, Qt.UserRole), it.data(3, Qt.UserRole)
+        new = serato.clean_cue_name(it.text(3))
+        if new == original: t.cue_renames.pop(idx, None)
+        else: t.cue_renames[idx] = new
+        if t in self.model.tracks: self.model.refresh_rows([self.model.tracks.index(t)])
+        self.show_serato(t)
+        self.statusBar().showMessage("Cue renamed — click Save to write" if t.cue_renames else "Cue name unchanged")
     def _serato_changes(self):
         return {k: e.text().strip() for k, e in self.serato_edit.items()
                 if e.text().strip() != self._serato_initial.get(k, "")}
@@ -683,7 +714,7 @@ class MainWindow(QMainWindow):
     def revert(self):
         rows = self.targets()
         for r in rows:
-            t = self.model.tracks[r]; t.tags = dict(t.original); t.cover = t.original_cover
+            t = self.model.tracks[r]; t.tags = dict(t.original); t.cover = t.original_cover; t.cue_renames = {}
         self.model.refresh_rows(rows); self.on_select()
     def rename(self):
         rows = self.targets() or list(range(len(self.model.tracks)))

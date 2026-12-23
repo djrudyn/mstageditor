@@ -129,3 +129,17 @@ def test_rename_builder(win, tmp_path):
     d.pattern.setCurrentRow(1); d.pattern.takeItem(1)                   # remove separator
     assert d.pattern_text() == "%Artist%%Title%"
     assert app.pattern_to_tokens("%Track Number%. %Title%") == [("tag", "tracknumber"), ("text", ". "), ("tag", "title")]
+
+
+def test_rename_cue_in_gui(win):
+    w, p = win; t = w.model.tracks[0]
+    it = w.cue_tree.topLevelItem(0)
+    assert it.flags() & Qt.ItemIsEditable and "Double-click" in w.cue_hint.text()
+    it.setText(3, "Vocal In")                               # what an in-place edit does
+    assert t.cue_renames == {0: "Vocal In"} and t.status == "modified"
+    assert w.cue_tree.topLevelItem(0).text(3) == "Vocal In"
+    w.cue_tree.topLevelItem(0).setText(3, "Go"); assert t.cue_renames == {} and t.status == "loaded"   # back to original
+    w.cue_tree.topLevelItem(0).setText(3, "Vocal In"); w.save()
+    assert t.status == "saved" and serato.read(p).cues[0].name == "Vocal In"
+    w.cue_tree.topLevelItem(0).setText(3, "Again"); w.revert()
+    assert t.cue_renames == {} and t.status == "saved"

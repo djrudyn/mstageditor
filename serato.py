@@ -159,3 +159,103 @@ def build_markers2(cues=(), loops=(), color="ff0000", bpm_lock=False) -> bytes:
     enc = base64.b64encode(raw).rstrip(b"=")
     enc = b"\n".join(enc[i:i+72] for i in range(0, len(enc), 72))
     return (b"\x01\x01" + enc).ljust(470, b"\x00")
+
+
+# ================================================================ cue renaming (write support)
+# Deliberately narrow: only the *name* of existing CUE entries in "Serato Markers2" can change.
+# Every other entry (LOOP, COLOR, BPMLOCK, unknown types) and every other byte is preserved.
+class SeratoWriteError(Exception): pass
+
+MAX_CUE_NAME = 64
+
+def _m2_split(data: bytes):
+    """-> (entries [(name, body)], tail_after_terminator, raw) or raise SeratoWriteError."""
+    if len(data) < 2 or data[:2] != b"\x01\x01": raise SeratoWriteError("unknown Markers2 header")
+    raw = _b64(data[2:])
+    if raw[:2] != b"\x01\x01": raise SeratoWriteError("could not decode Markers2 payload")
+    i, entries = 2, []
+    while i < len(raw) and raw[i] != 0:
+        try:
+            name, i = _cstr(raw, i)
+            (ln,) = struct.unpack(">I", raw[i:i+4]); i += 4
+        except (ValueError, struct.error): raise SeratoWriteError("truncated Markers2 entry")
+        body = raw[i:i+ln]
+        if len(body) != ln: raise SeratoWriteError("truncated Markers2 entry")
+        entries.append((name, body)); i += ln
+    return entries, raw[i:], raw
+
+def _m2_join(entries, tail):
+    return b"\x01\x01" + b"".join(n.encode("ascii") + b"\x00" + struct.pack(">I", len(b)) + b for n, b in entries) + tail
+
+def _encode(raw: bytes, style: dict, min_len: int) -> bytes:
+    enc = base64.b64encode(raw)
+    if not style["padding"]: enc = enc.rstrip(b"=")
+    enc += style["suffix"]
+    if style["line"]: enc = b"\n".join(enc[i:i + style["line"]] for i in range(0, len(enc), style["line"]))
+    out = b"\x01\x01" + enc
+    return out.ljust(min_len, b"\x00") if len(out) < min_len else out + style["after"]
+
+def _detect_style(data: bytes, raw: bytes):
+    """Find the encoding variant that reproduces the ORIGINAL frame byte-for-byte, or None."""
+    text = data[2:].split(b"\x00", 1)[0]
+    lines = text.split(b"\n")
+    line = len(lines[0]) if len(lines) > 1 else 0
+    for padding in (False, True):
+        for suffix in (b"", b"A"):
+            for after in (b"", b"\x00"):
+                st = {"line": line, "padding": padding, "suffix": suffix, "after": after}
+                if _encode(raw, st, len(data)) == data: return st
+    return None
+
+def rename_cues_payload(data: bytes, names: dict) -> bytes:
+    """Return a new Markers2 payload with cue names replaced. names: {cue_index: new_name}."""
+    entries, tail, raw = _m2_split(data)
+    style = _detect_style(data, raw)
+    if style is None:
+        raise SeratoWriteError("this file's Serato data uses an encoding the app can't reproduce exactly, "
+                               "so renaming is disabled to protect your cue points")
+    found = set(); out = []
+    for name, body in entries:
+        if name == "CUE" and len(body) >= 13 and body[1] in names:
+            j = body.index(b"\x00", 12) if b"\x00" in body[12:] else len(body)
+            new = clean_cue_name(names[body[1]]).encode("utf-8")
+            body = body[:12] + new + b"\x00" + body[j + 1:]
+            found.add(body[1])
+        out.append((name, body))
+    missing = set(names) - found
+    if missing: raise SeratoWriteError(f"cue slot(s) {sorted(i + 1 for i in missing)} not found")
+    new_raw = _m2_join(out, tail)
+    # keep the original frame size (Serato zero-pads) when the new data fits
+    return _encode(new_raw, style, len(data))
+
+def clean_cue_name(s: str) -> str:
+    s = "".join(c for c in (s or "") if c >= " " and c != "\x7f").strip()
+    while len(s.encode("utf-8")) > MAX_CUE_NAME: s = s[:-1]
+    return s
+
+def can_rename(path: str):
+    """-> (True, "") or (False, reason). Checks the round-trip guarantee without writing anything."""
+    try: id3 = ID3(path)
+    except Exception as e: return False, f"no ID3 tag ({e})"
+    g = [x for x in id3.getall("GEOB") if x.desc == "Serato Markers2"]
+    if not g: return False, "no Serato Markers2 data (cues created by Serato DJ are needed)"
+    try:
+        entries, tail, raw = _m2_split(g[0].data)
+        if _detect_style(g[0].data, raw) is None:
+            return False, "Serato data encoding could not be reproduced exactly – renaming disabled for safety"
+    except SeratoWriteError as e: return False, str(e)
+    return True, ""
+
+def apply_cue_renames(path: str, names: dict):
+    """Rewrite only the Markers2 GEOB in an MP3 (used on the temp copy during a safe save)."""
+    if not names: return
+    id3 = ID3(path)
+    frames = [x for x in id3.getall("GEOB") if x.desc == "Serato Markers2"]
+    if not frames: raise SeratoWriteError("no Serato Markers2 data")
+    frames[0].data = rename_cues_payload(frames[0].data, names)
+    ver = 4 if id3.version[1] == 4 else 3
+    if ver == 3: id3.update_to_v23()
+    id3.save(path, v2_version=ver, v1=1)
+    got = {c.index: c.name for c in read(path).cues}
+    for i, n in names.items():
+        if got.get(i) != clean_cue_name(n): raise SeratoWriteError(f"verification failed for cue {i + 1}")
