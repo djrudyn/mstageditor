@@ -214,7 +214,11 @@ def rename_cues_payload(data: bytes, names: dict) -> bytes:
     if style is None:
         raise SeratoWriteError("this file's Serato data uses an encoding the app can't reproduce exactly, "
                                "so renaming is disabled to protect your cue points")
+    color = names.get("color"); names = {k: v for k, v in names.items() if k != "color"}
     found = set(); out = []
+    if color:
+        if not any(n == "COLOR" for n, _ in entries): entries = [("COLOR", b"\x00" + bytes.fromhex(color))] + list(entries)
+        entries = [(n, b[:1] + bytes.fromhex(color) + b[4:] if n == "COLOR" else b) for n, b in entries]
     for name, body in entries:
         if name == "CUE" and len(body) >= 13 and body[1] in names:
             j = body.index(b"\x00", 12) if b"\x00" in body[12:] else len(body)
@@ -246,6 +250,13 @@ def can_rename(path: str):
     except SeratoWriteError as e: return False, str(e)
     return True, ""
 
+def _legacy_color(data: bytes, color: str) -> bytes:
+    """Set the track colour footer of the legacy 'Markers_' frame (four 7-bit bytes)."""
+    i = 6 + int.from_bytes(data[2:6], "big") * 22
+    if i + 4 > len(data): return data
+    v = int(color, 16)
+    return data[:i] + bytes((v >> s) & 0x7F for s in (21, 14, 7, 0)) + data[i + 4:]
+
 def apply_cue_renames(path: str, names: dict):
     """Rewrite only the Markers2 GEOB in an MP3 (used on the temp copy during a safe save)."""
     if not names: return
@@ -253,9 +264,15 @@ def apply_cue_renames(path: str, names: dict):
     frames = [x for x in id3.getall("GEOB") if x.desc == "Serato Markers2"]
     if not frames: raise SeratoWriteError("no Serato Markers2 data")
     frames[0].data = rename_cues_payload(frames[0].data, names)
+    color = names.get("color")
+    if color:
+        for x in id3.getall("GEOB"):
+            if x.desc == "Serato Markers_": x.data = _legacy_color(x.data, color)
     ver = 4 if id3.version[1] == 4 else 3
     if ver == 3: id3.update_to_v23()
     id3.save(path, v2_version=ver, v1=1)
     got = {c.index: c.name for c in read(path).cues}
+    if color and read(path).track_color.lower() != "#" + color.lower(): raise SeratoWriteError("verification failed for track colour")
     for i, n in names.items():
+        if i == "color": continue
         if got.get(i) != clean_cue_name(n): raise SeratoWriteError(f"verification failed for cue {i + 1}")

@@ -4,13 +4,14 @@ from PySide6.QtCore import QEvent, QItemSelectionModel, Qt, QAbstractTableModel,
 from PySide6.QtGui import QColor, QIcon, QPixmap, QAction, QBrush, QKeySequence
 from PySide6.QtWidgets import (QApplication, QMainWindow, QTableView, QFileDialog, QWidget,
     QFormLayout, QLineEdit, QComboBox, QPushButton, QLabel, QVBoxLayout, QHBoxLayout, QGridLayout,
-    QSplitter, QMessageBox, QInputDialog, QAbstractItemView, QToolBar, QTabWidget, QCheckBox,
+    QSplitter, QColorDialog, QMessageBox, QInputDialog, QAbstractItemView, QToolBar, QTabWidget, QCheckBox,
     QPlainTextEdit, QDialog, QTableWidget, QTableWidgetItem, QDialogButtonBox, QTreeWidget, QTreeWidgetItem,
     QHeaderView, QStyledItemDelegate, QRadioButton, QGroupBox, QListWidget, QListWidgetItem, QListView, QScrollArea, QFrame)
 import tagcore as tc
 import serato
 import textcase
 import theme
+from camelot import from_camelot, to_camelot
 from version import VERSION
 from lookup import LookupConfig, build_query
 from lookup.models import Artwork
@@ -52,6 +53,7 @@ class TrackModel(QAbstractTableModel):
             if c == "file": return os.path.basename(t.path)
             if c == "match": return t.lookup.summary if t.lookup else ""
             v = t.tags.get(c, "")
+            if c == "key": v = to_camelot(v)
             if c == "rating" and role == Qt.DisplayRole and v: return "★" * int(v)
             return v
         if role == Qt.ForegroundRole: return QBrush(STATUS_COLORS[t.status])
@@ -112,14 +114,14 @@ class BulkEditDelegate(QStyledItemDelegate):
             w.statusBar().showMessage(f"Not a valid {tc.LABELS[key]}: {value}"); return
         if key == "rating" and value == "0": value = ""
         if len(rows) < 2 or index.row() not in rows:
-            model.setData(index, value); return
+            model.setData(index, from_camelot(value) if key == "key" else value); return
         self._asking = True
         try:
             yes = QMessageBox.question(w, "Change selected tracks",
                 f"Change {tc.LABELS[key]} to “{value}” on {len(rows)} selected tracks?") == QMessageBox.Yes
         finally: self._asking = False
         if yes:
-            model.set_field(rows, key, value); w.on_select()
+            model.set_field(rows, key, from_camelot(value) if key == "key" else value); w.on_select()
             w.statusBar().showMessage(f"Changed {len(rows)} track(s). Click Save to write")
 
 class LookupWorker(QThread):
@@ -375,7 +377,8 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.addTab(self._scroll(self._tags_tab()), "Tags")
         self.tabs.addTab(self._scroll(self._lookup_tab()), "Lookup")
-        self.tabs.addTab(self._scroll(self._serato_tab()), "Serato")
+        self.tabs.addTab(self._scroll(self._serato_tab()), "Cue Points")
+        self.tabs.setDocumentMode(True); self.tabs.tabBar().setExpanding(True)
         side = QWidget(); sl = QVBoxLayout(side); sl.setContentsMargins(0, 0, 0, 0); sl.addWidget(self.tabs)
         split = QSplitter(); split.addWidget(self.view); split.addWidget(side)
         split.setStretchFactor(0, 3); split.setSizes([1000, 420])
@@ -454,6 +457,9 @@ class MainWindow(QMainWindow):
     def _serato_tab(self):
         w = QWidget(); lay = QVBoxLayout(w)
         self.serato_info = QLabel("Select an MP3"); self.serato_info.setWordWrap(True); lay.addWidget(self.serato_info)
+        row = QHBoxLayout(); row.addWidget(QLabel("Track colour"))
+        self.color_button = QPushButton(); self.color_button.clicked.connect(self._pick_color)
+        row.addWidget(self.color_button, 1); lay.addLayout(row)
         form = _form(); self.serato_edit = {}
         for k in SERATO_FIELDS:
             e = QLineEdit(); e.textEdited.connect(self._serato_form_changed); self.serato_edit[k] = e
@@ -537,7 +543,7 @@ class MainWindow(QMainWindow):
         self._pix(self.cover, sel[0].cover if sel else None, "No cover")
         self.show_lookup(sel[0] if sel else None); self.show_serato(sel[0] if sel else None)
     def _tags_changes(self):
-        return {k: e.currentText() for k, e in self.editors.items()
+        return {k: from_camelot(e.currentText()) if k == "key" else e.currentText() for k, e in self.editors.items()
                 if e.currentText() != self._tags_initial.get(k, "") and e.currentText() != KEEP}
     def _tags_form_changed(self, *_):
         n = len(self._tags_changes()); self.tags_apply.setVisible(bool(n) and bool(self.rows()))
@@ -575,11 +581,34 @@ class MainWindow(QMainWindow):
         self._filling_cues = True
         try: self._show_serato(t)
         finally: self._filling_cues = False
+    def _pick_color(self):
+        t = self._cue_track
+        current = self.color_button.text() if self.color_button.text().startswith("#") else "#ffffff"
+        c = QColorDialog.getColor(QColor(current), self, "Track colour")
+        if not c.isValid(): return
+        sel = self.rows()
+        ok = [r for r in sel if self.model.tracks[r].ext == ".mp3" and serato.can_rename(self.model.tracks[r].path)[0]]
+        if len(sel) > 1 and QMessageBox.question(self, "Track colour",
+                f"Set the colour on {len(ok)} of {len(sel)} selected tracks?") != QMessageBox.Yes: return
+        for r in ok: self.model.tracks[r].cue_renames["color"] = c.name()[1:]
+        self.model.refresh_rows(ok); self.show_serato(t)
+
+    def _show_color(self, t):
+        ok = bool(t) and t.ext == ".mp3" and serato.can_rename(t.path)[0]
+        color = ""
+        if ok:
+            pending = t.cue_renames.get("color")
+            color = "#" + pending if pending else serato.read(t.path).track_color
+        self.color_button.setEnabled(ok); self.color_button.setText(color or "Not set")
+        ink = "black" if color and QColor(color).lightness() > 130 else "white"
+        self.color_button.setStyleSheet(f"background:{color}; color:{ink}" if color else "")
+
     def _show_serato(self, t):
+        self._show_color(t)
         self.cue_tree.clear(); self._serato_initial = {}; self._cue_track = t; self.cue_hint.setText("")
         sel = [self.model.tracks[r] for r in self.rows()]
         for k, e in self.serato_edit.items():
-            vals = {x.tags.get(k, "") for x in sel}
+            vals = {to_camelot(x.tags.get(k, "")) if k == "key" else x.tags.get(k, "") for x in sel}
             v = "" if not vals else (next(iter(vals)) if len(vals) == 1 else "")
             e.setText(v); e.setPlaceholderText("(multiple values)" if len(vals) > 1 else "")
             e.setEnabled(bool(sel)); self._serato_initial[k] = v
@@ -591,7 +620,7 @@ class MainWindow(QMainWindow):
         if not d.has_serato:
             self.serato_info.setText("No Serato data (cue points) in this file")
         else:
-            self.serato_info.setText(f"Track colour: {d.track_color or '–'}   BPM lock: {'on' if d.bpm_lock else 'off'}\n"
+            self.serato_info.setText(f"BPM lock: {'on' if d.bpm_lock else 'off'}\n"
                                      f"Source: {d.source or '–'} · {len(d.cues)} cue(s), {len(d.loops)} loop(s)"
                                      + (f"\nWarnings: {'; '.join(d.warnings)}" if d.warnings else ""))
         ok, why = serato.can_rename(t.path) if d.cues else (False, "")

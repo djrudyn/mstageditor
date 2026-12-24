@@ -29,8 +29,8 @@ QTableView::indicator:checked {{ background:{ACCENT}; border-color:{ACCENT}; }}
 QHeaderView::section {{ background:{PANEL}; color:{MUTED}; border:0; border-right:1px solid {LINE};
     border-bottom:1px solid {LINE}; padding:6px 8px; }}
 QTabWidget::pane {{ border:0; border-top:1px solid {LINE}; }}
-QTabBar::tab {{ color:{MUTED}; padding:8px 18px; border-bottom:2px solid transparent; }}
-QTabBar::tab:selected {{ color:{TEXT}; border-bottom-color:{ACCENT}; }}
+QTabBar::tab {{ color:{MUTED}; background:{PANEL}; padding:9px 0; border-bottom:2px solid {LINE}; }}
+QTabBar::tab:selected {{ color:white; background:#d32f2f; border-bottom-color:#d32f2f; font-weight:bold; }}
 QSplitter::handle {{ background:{LINE}; width:1px; }}
 QStatusBar {{ background:{PANEL}; color:{MUTED}; }}
 QLabel#cover {{ background:{FIELD}; color:{MUTED}; border:1px solid {LINE}; border-radius:8px; }}
@@ -40,7 +40,7 @@ def apply(app):
     app.setStyle("Fusion")
     p = QPalette()
     for role, c in [("Window", BG), ("WindowText", TEXT), ("Base", FIELD), ("AlternateBase", "#f7f8fa"),
-                    ("Text", TEXT), ("Button", PANEL), ("ButtonText", TEXT), ("Highlight", "#dce6fb"),
+                    ("Text", TEXT), ("Button", PANEL), ("ButtonText", TEXT), ("Highlight", "#ffd6d6"),
                     ("HighlightedText", TEXT), ("ToolTipBase", PANEL), ("ToolTipText", TEXT),
                     ("PlaceholderText", MUTED)]:
         p.setColor(getattr(QPalette, role), QColor(c))
