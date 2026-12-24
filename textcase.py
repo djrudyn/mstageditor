@@ -6,11 +6,17 @@ ACRONYMS = {"DJ", "MC", "UK", "US", "USA", "EP", "LP", "VIP", "RMX", "ID", "TV",
             "OK", "BPM", "UKG", "EDM", "CD", "II", "III", "IV", "VI", "VII", "VIII", "IX", "XI", "XII",
             "ABBA", "AC/DC", "INXS", "KLF", "MGMT", "UB40", "NWA", "TLC", "EMF", "OMD", "REM", "UFO"}
 # Kept lower-case (credits)
-LOWER = {"feat.", "feat", "ft.", "ft", "featuring", "vs.", "vs", "x"}
+LOWER = {"featuring", "vs.", "vs", "x"}
+FEATURE = {"ft", "ft.", "feat", "feat."}          # always written "Ft"
+_INITIALS = re.compile(r"(?:[^\W\d_]\.)+[^\W\d_]?(?:'[sS])?[,;:!?]*")   # T.I, B.o.B, R.I.P.
 _TOKEN = re.compile(r"(\s+|[-/(\[\]){}])")
 
 def _word(w: str, first: bool) -> str:
     if not w or not any(c.isalpha() for c in w): return w
+    if w.lower() in FEATURE: return "Ft"
+    if _INITIALS.fullmatch(w):                           # T.i -> T.I, but keep a possessive 's
+        head, mark, tail = w.partition("'")
+        return head.upper() + mark + tail.lower()
     up = w.upper()
     if up in ACRONYMS or up.rstrip(".") in ACRONYMS: return up
     if w.lower() in LOWER and not first: return w.lower()
@@ -23,6 +29,7 @@ def _word(w: str, first: bool) -> str:
 
 def title_case(s: str) -> str:
     if not s: return s
+    s = re.sub(r"(?i)\b(?:ft|feat)\.(?=\w)", "Ft ", s)    # "ft.Drake" -> "Ft Drake"
     out = []; first = True
     for word in re.split(r"(\s+)", s):
         if not word or word.isspace(): out.append(word); continue
