@@ -245,9 +245,15 @@ def _info(path):
         pass
     return duration, ids
 
+def fmt_bpm(v: str) -> str:
+    """At most 2 decimals: "64.500000" -> "64.5". Anything that isn't a number is left alone."""
+    try: return f"{float(v):.2f}".rstrip("0").rstrip(".")
+    except ValueError: return v
+
 def load(path) -> Track:
     r, _ = _handlers(os.path.splitext(path)[1].lower())
     tags, cover, mime = r(path)
+    if tags.get("bpm"): tags["bpm"] = fmt_bpm(tags["bpm"])
     t = Track(path, dict(tags), dict(tags), cover, mime, cover)
     t.duration, t.ids = _info(path)
     return t
@@ -264,6 +270,7 @@ def save(track: Track, make_backup: bool = False):
     """Safe write: tag a temp copy in the same folder, verify, then atomically replace.
     Only called on an explicit user Save. make_backup keeps a copy of the original first."""
     _, w = _handlers(track.ext)
+    if track.tags.get("bpm"): track.tags["bpm"] = fmt_bpm(track.tags["bpm"])
     if track.cue_renames and track.ext != ".mp3": raise ValueError("cue renaming is only supported for MP3")
     if make_backup or track.cue_renames: backup(track.path)   # Serato edits always keep the original
     d = os.path.dirname(os.path.abspath(track.path))

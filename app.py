@@ -1,15 +1,17 @@
 """PySide6 GUI for MS Tag Editor."""
 import asyncio, os, sys
-from PySide6.QtCore import Qt, QAbstractTableModel, QModelIndex, QThread, Signal, QSettings, QSize
-from PySide6.QtGui import QColor, QPixmap, QAction, QBrush, QKeySequence
+from PySide6.QtCore import QEvent, QItemSelectionModel, Qt, QAbstractTableModel, QModelIndex, QThread, Signal, QSettings, QSize
+from PySide6.QtGui import QColor, QIcon, QPixmap, QAction, QBrush, QKeySequence
 from PySide6.QtWidgets import (QApplication, QMainWindow, QTableView, QFileDialog, QWidget,
     QFormLayout, QLineEdit, QComboBox, QPushButton, QLabel, QVBoxLayout, QHBoxLayout, QGridLayout,
     QSplitter, QMessageBox, QInputDialog, QAbstractItemView, QToolBar, QTabWidget, QCheckBox,
     QPlainTextEdit, QDialog, QTableWidget, QTableWidgetItem, QDialogButtonBox, QTreeWidget, QTreeWidgetItem,
-    QHeaderView, QRadioButton, QGroupBox, QListWidget, QListWidgetItem, QListView, QScrollArea, QFrame)
+    QHeaderView, QStyledItemDelegate, QRadioButton, QGroupBox, QListWidget, QListWidgetItem, QListView, QScrollArea, QFrame)
 import tagcore as tc
 import serato
 import textcase
+import theme
+from version import VERSION
 from lookup import LookupConfig, build_query
 from lookup.models import Artwork
 
@@ -19,6 +21,7 @@ STATUS_COLORS = {"loaded": QColor("#1e5bd8"),    # blue  - loaded, nothing to sa
                  "saved": QColor("#2e7d32")}     # green - saved successfully
 CONF_COLORS = {"high": "#2e7d32", "medium": "#e09100", "manual": "#d32f2f"}
 KEEP = "<keep>"
+ASSETS = os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))), "assets")
 COLS = ["check", "file"] + tc.FIELDS + ["match"]
 SERATO_FIELDS = ["bpm", "key", "remixer", "grouping", "label"]
 
@@ -83,6 +86,41 @@ class TrackModel(QAbstractTableModel):
         if not tracks: return
         self.beginInsertRows(QModelIndex(), len(self.tracks), len(self.tracks) + len(tracks) - 1)
         self.tracks += tracks; self.endInsertRows()
+
+class TrackView(QTableView):
+    """A plain click inside a multi-row selection keeps the selection, so a cell can be double-clicked."""
+    def selectionCommand(self, index, event=None):
+        if (event is not None and event.type() in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease,
+                                                   QEvent.MouseButtonDblClick)
+                and event.button() == Qt.LeftButton and event.modifiers() == Qt.NoModifier
+                and self.selectionModel().isRowSelected(index.row(), QModelIndex())
+                and len(self.selectionModel().selectedRows()) > 1):
+            return QItemSelectionModel.NoUpdate
+        return super().selectionCommand(index, event)
+
+class BulkEditDelegate(QStyledItemDelegate):
+    """Editing a cell in one of several highlighted rows offers to change that column in all of them."""
+    def __init__(self, window):
+        super().__init__(window); self.window = window; self._asking = False
+    def setModelData(self, editor, model, index):
+        if self._asking: return
+        w = self.window; key = COLS[index.column()]; rows = w.rows()
+        value = str(editor.property(editor.metaObject().userProperty().name()) or "").strip()
+        if value == str(index.data(Qt.EditRole) or ""): return
+        if value and ((key == "rating" and value not in ("0", "1", "2", "3", "4", "5"))
+                      or (key == "bpm" and not value.replace(".", "", 1).isdigit())):
+            w.statusBar().showMessage(f"Not a valid {tc.LABELS[key]}: {value}"); return
+        if key == "rating" and value == "0": value = ""
+        if len(rows) < 2 or index.row() not in rows:
+            model.setData(index, value); return
+        self._asking = True
+        try:
+            yes = QMessageBox.question(w, "Change selected tracks",
+                f"Change {tc.LABELS[key]} to “{value}” on {len(rows)} selected tracks?") == QMessageBox.Yes
+        finally: self._asking = False
+        if yes:
+            model.set_field(rows, key, value); w.on_select()
+            w.statusBar().showMessage(f"Changed {len(rows)} track(s). Click Save to write")
 
 class LookupWorker(QThread):
     """Runs async lookups on its own event loop so the UI never blocks."""
@@ -296,6 +334,12 @@ class RenameDialog(QDialog):
         if not self.pattern.count(): QMessageBox.information(self, "Rename", "Add at least one block."); return
         settings().setValue("rename/last", self.pattern_text()); super().accept()
 
+def _form():
+    """Same layout on every platform (macOS otherwise centres the fields)."""
+    f = QFormLayout(); f.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+    f.setFormAlignment(Qt.AlignLeft | Qt.AlignTop); f.setLabelAlignment(Qt.AlignLeft)
+    return f
+
 def fit_tree_height(tree, max_rows=14):
     """Size a tree/table to its rows so there's no empty white space below them."""
     n = tree.topLevelItemCount()
@@ -313,10 +357,11 @@ class MainWindow(QMainWindow):
         except Exception: self.cfg = LookupConfig()
         self.service_factory = service_factory; self.workers = []
         self.model = TrackModel()
-        self.view = QTableView(); self.view.setModel(self.model)
+        self.view = TrackView(); self.view.setModel(self.model)
+        self.view.setItemDelegate(BulkEditDelegate(self))
         self.view.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.view.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        self.view.setAlternatingRowColors(True); self.view.verticalHeader().setDefaultSectionSize(24)
+        self.view.setAlternatingRowColors(True); self.view.verticalHeader().setDefaultSectionSize(30)
         hh = self.view.horizontalHeader()
         hh.setSectionsMovable(True)                       # drag column headers to re-arrange
         hh.setSectionResizeMode(QHeaderView.Interactive)  # drag header edges to resize
@@ -332,11 +377,17 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self._scroll(self._lookup_tab()), "Lookup")
         self.tabs.addTab(self._scroll(self._serato_tab()), "Serato")
         side = QWidget(); sl = QVBoxLayout(side); sl.setContentsMargins(0, 0, 0, 0); sl.addWidget(self.tabs)
-        sl.addWidget(QLabel('<span style="color:#1e5bd8">■ loaded</span>  <span style="color:#d32f2f">■ modified</span>  '
-                            '<span style="color:#2e7d32">■ saved</span>'))
         split = QSplitter(); split.addWidget(self.view); split.addWidget(side)
-        split.setStretchFactor(0, 3); split.setSizes([1000, 420]); self.setCentralWidget(split)
+        split.setStretchFactor(0, 3); split.setSizes([1000, 420])
+        central = QWidget(); cl = QVBoxLayout(central); cl.setContentsMargins(0, 0, 0, 0); cl.setSpacing(0)
+        footer = QLabel(f"Developed by Major Soundz - V {VERSION}"); footer.setObjectName("footer")
+        footer.setAlignment(Qt.AlignCenter); cl.addWidget(split, 1); cl.addWidget(footer); self.setCentralWidget(central)
         tb = QToolBar("Main"); tb.setMovable(False); self.addToolBar(tb)
+        logo = QLabel(); logo.setObjectName("logo")
+        pm = QPixmap(os.path.join(ASSETS, "logo.png")); ratio = self.devicePixelRatioF()
+        if not pm.isNull():
+            pm = pm.scaledToHeight(int(52 * ratio), Qt.SmoothTransformation); pm.setDevicePixelRatio(ratio); logo.setPixmap(pm)
+        tb.addWidget(logo); tb.addSeparator()
         for name, fn, key in [("Add Files…", self.add_files, "Ctrl+O"), ("Add Folder…", self.add_folder, "Ctrl+Shift+O"),
                               ("Save", self.save, "Ctrl+S"), ("Rename from Tags…", self.rename, "Ctrl+R"),
                               ("Case Fix…", self.case_fix, "Ctrl+K"), ("Revert", self.revert, None),
@@ -344,6 +395,10 @@ class MainWindow(QMainWindow):
             a = QAction(name, self); a.triggered.connect(fn)
             if key: a.setShortcut(QKeySequence(key))
             tb.addAction(a)
+            if fn == self.save:
+                self.save_button = tb.widgetForAction(a)
+        for sig in (self.model.dataChanged, self.model.rowsInserted, self.model.modelReset):
+            sig.connect(self._update_save_button)
         self.count_label = QLabel(""); self.statusBar().addPermanentWidget(self.count_label)
         self.setAcceptDrops(True); self.statusBar().showMessage("Drop files or folders here")
 
@@ -353,7 +408,7 @@ class MainWindow(QMainWindow):
 
     # ---- panels
     def _tags_tab(self):
-        w = QWidget(); lay = QVBoxLayout(w); form = QFormLayout(); self.editors = {}
+        w = QWidget(); lay = QVBoxLayout(w); form = _form(); self.editors = {}
         for k in tc.FIELDS:
             e = QComboBox()
             if k == "rating": e.addItems(["", KEEP, "0", "1", "2", "3", "4", "5"])
@@ -361,10 +416,10 @@ class MainWindow(QMainWindow):
             e.currentTextChanged.connect(self._tags_form_changed)
             self.editors[k] = e; form.addRow(tc.LABELS[k], e)
         lay.addLayout(form)
-        self.tags_apply = QPushButton("Apply"); self.tags_apply.setStyleSheet("font-weight:bold")
+        self.tags_apply = QPushButton("Apply"); self.tags_apply.setObjectName("primary")
         self.tags_apply.clicked.connect(self.apply_batch); self.tags_apply.setVisible(False); lay.addWidget(self.tags_apply)
         self.cover = QLabel("No cover"); self.cover.setFixedSize(200, 200)
-        self.cover.setAlignment(Qt.AlignCenter); self.cover.setStyleSheet("border:1px solid #999"); lay.addWidget(self.cover)
+        self.cover.setAlignment(Qt.AlignCenter); self.cover.setObjectName("cover"); lay.addWidget(self.cover)
         row = QHBoxLayout()
         b1 = QPushButton("Set cover…"); b1.clicked.connect(self.set_cover)
         b2 = QPushButton("Remove cover"); b2.clicked.connect(self.remove_cover)
@@ -382,7 +437,7 @@ class MainWindow(QMainWindow):
         lay.addLayout(g)
         self.conf_label = QLabel("Select tracks and click Lookup Metadata"); self.conf_label.setWordWrap(True)
         lay.addWidget(self.conf_label)
-        form = QFormLayout(); self.prop = {}
+        form = _form(); self.prop = {}
         for k, lbl in [("artist", "Artist"), ("title", "Title"), ("album", "Album"), ("year", "Original Year")]:
             e = QLineEdit(); e.textEdited.connect(lambda v, k=k: self._proposal_edited(k, v))
             self.prop[k] = e; form.addRow(lbl, e)
@@ -390,7 +445,7 @@ class MainWindow(QMainWindow):
         lay.addLayout(form)
         self.notes = QPlainTextEdit(); self.notes.setReadOnly(True); self.notes.setMaximumHeight(110); lay.addWidget(self.notes)
         self.found_art = QLabel("No artwork found"); self.found_art.setFixedSize(200, 200)
-        self.found_art.setAlignment(Qt.AlignCenter); self.found_art.setStyleSheet("border:1px solid #999")
+        self.found_art.setAlignment(Qt.AlignCenter); self.found_art.setObjectName("cover")
         lay.addWidget(self.found_art)
         self.art_info = QLabel(""); self.art_info.setWordWrap(True); lay.addWidget(self.art_info)
         rb = QPushButton("Replace Artwork…"); rb.clicked.connect(self.replace_found_art); lay.addWidget(rb)
@@ -399,12 +454,12 @@ class MainWindow(QMainWindow):
     def _serato_tab(self):
         w = QWidget(); lay = QVBoxLayout(w)
         self.serato_info = QLabel("Select an MP3"); self.serato_info.setWordWrap(True); lay.addWidget(self.serato_info)
-        form = QFormLayout(); self.serato_edit = {}
+        form = _form(); self.serato_edit = {}
         for k in SERATO_FIELDS:
             e = QLineEdit(); e.textEdited.connect(self._serato_form_changed); self.serato_edit[k] = e
             form.addRow(tc.LABELS[k], e)
         lay.addLayout(form)
-        self.serato_apply = QPushButton("Apply"); self.serato_apply.setStyleSheet("font-weight:bold")
+        self.serato_apply = QPushButton("Apply"); self.serato_apply.setObjectName("primary")
         self.serato_apply.clicked.connect(self.apply_serato); self.serato_apply.setVisible(False)
         lay.addWidget(self.serato_apply)
         lay.addWidget(QLabel("<b>Cue points & loops</b>"))
@@ -422,6 +477,11 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.cue_tree); fit_tree_height(self.cue_tree)
         lay.addStretch(); self._serato_initial = {}
         return w
+
+    def _update_save_button(self, *_):
+        b = self.save_button; dirty = any(t.dirty for t in self.model.tracks)
+        if b.property("dirty") != dirty:
+            b.setProperty("dirty", dirty); b.style().unpolish(b); b.style().polish(b)
 
     # ---- checkboxes / targets
     def _header_clicked(self, logical):
@@ -559,11 +619,26 @@ class MainWindow(QMainWindow):
         if t is None: return
         idx, original = it.data(0, Qt.UserRole), it.data(3, Qt.UserRole)
         new = serato.clean_cue_name(it.text(3))
-        if new == original: t.cue_renames.pop(idx, None)
-        else: t.cue_renames[idx] = new
-        if t in self.model.tracks: self.model.refresh_rows([self.model.tracks.index(t)])
-        self.show_serato(t)
-        self.statusBar().showMessage("Cue renamed — click Save to write" if t.cue_renames else "Cue name unchanged")
+        if new == t.cue_renames.get(idx, original): self.show_serato(t); return
+        sel = [self.model.tracks[r] for r in self.rows()]
+        targets = {}                                  # track row -> that track's name for this cue slot
+        for r in self.rows():
+            x = self.model.tracks[r]
+            if x.ext != ".mp3" or not serato.can_rename(x.path)[0]: continue
+            for cue in serato.read(x.path).cues:
+                if cue.index == idx: targets[r] = cue.name
+        if len(sel) > 1 and QMessageBox.question(self, "Rename cue on selected tracks",
+                f"Rename cue {idx + 1} to “{new}” on {len(targets)} of {len(sel)} selected tracks?"
+                + ("\n\nTracks without this cue, or locked for renaming, are skipped."
+                   if len(targets) < len(sel) else "")) != QMessageBox.Yes:
+            self.show_serato(t); return
+        for r, name in targets.items():
+            x = self.model.tracks[r]
+            if new == name: x.cue_renames.pop(idx, None)
+            else: x.cue_renames[idx] = new
+        self.model.refresh_rows(list(targets)); self.show_serato(t)
+        self.statusBar().showMessage(f"Cue {idx + 1} renamed on {len(targets)} track(s). Click Save to write")
+
     def _serato_changes(self):
         return {k: e.text().strip() for k, e in self.serato_edit.items()
                 if e.text().strip() != self._serato_initial.get(k, "")}
@@ -740,7 +815,8 @@ class MainWindow(QMainWindow):
         super().closeEvent(e)
 
 def main():
-    app = QApplication(sys.argv); app.setApplicationName(APP_NAME); app.setOrganizationName("mstageditor")
+    app = QApplication(sys.argv); theme.apply(app); app.setApplicationName(APP_NAME); app.setOrganizationName("mstageditor")
+    app.setWindowIcon(QIcon(os.path.join(ASSETS, "icon.png")))
     w = MainWindow(); w.show()
     args = [a for a in sys.argv[1:] if not a.startswith("-psn")]   # Finder adds -psn_ args on old macOS
     if args: w.load_paths(args)
