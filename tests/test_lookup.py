@@ -88,7 +88,7 @@ class FakeNet:
 
 @pytest.fixture
 def env(tmp_path):
-    cfg = LookupConfig(cache_dir=str(tmp_path / "cache"), backoff_base=0.01,
+    cfg = LookupConfig(cache_dir=str(tmp_path / "cache"), backoff_base=0.01, ignore_duration=False,
                        rate_intervals={k: 0 for k in ("musicbrainz", "coverartarchive", "itunes", "discogs", "images")})
     return cfg, FakeNet()
 

@@ -15,7 +15,7 @@ def win(tmp_path):
     subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=d=1", "-c:a", "libmp3lame", p], check=True)
     id3 = ID3(p); id3.add(GEOB(encoding=0, mime="application/octet-stream", desc="Serato Markers2",
                                data=serato.build_markers2(cues=[(0, 1000, "cc0000", "Go")]))); id3.save()
-    cfg = LookupConfig(cache_dir=str(tmp_path / "c"), backoff_base=0.01, rate_intervals={})
+    cfg = LookupConfig(cache_dir=str(tmp_path / "c"), backoff_base=0.01, rate_intervals={}, ignore_duration=False)
     net = FakeNet()
     w = app.MainWindow(cfg, lambda c: LookupService(c, httpx.MockTransport(net)))
     w.load_paths([p]); w.view.selectRow(0)

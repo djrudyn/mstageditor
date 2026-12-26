@@ -35,7 +35,7 @@ def score(q: Query, c: Candidate, cfg) -> Candidate:
     parts["title"] = min(title_sim(q.base_title or q.title, c.base_title or c.title), 0.85 if c.partial else 1.0)
     parts["artist"] = artist_sim(q.artist, c.artist) if q.artist else None
     vs, mismatch, why = version_compat(q.version, c.version); parts["version"] = vs
-    parts["duration"] = duration_score(q.duration, c.duration, cfg)
+    parts["duration"] = None if cfg.ignore_duration else duration_score(q.duration, c.duration, cfg)
     alb = title_sim(q.album, c.album) if q.album and c.album else None
     parts["album"] = alb if alb is not None and alb >= 0.8 else None    # album is a bonus only (DJ files often carry compilation names)
     used = {k: v for k, v in parts.items() if v is not None}

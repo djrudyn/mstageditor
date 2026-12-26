@@ -11,6 +11,8 @@ import tagcore as tc
 import serato
 import textcase
 import theme
+import genre
+from types import SimpleNamespace
 from audiotab import AudioTab
 from genretab import GenreTab
 from camelot import from_camelot, to_camelot
@@ -155,6 +157,15 @@ class BulkEditDelegate(QStyledItemDelegate):
             model.set_field(rows, key, from_camelot(value) if key == "key" else value); w.on_select()
             w.statusBar().showMessage(f"Changed {len(rows)} track(s). Click Save to write")
 
+async def suggest_genre(svc, track, res, discogs, lastfm):
+    """Genre for the Lookup tab: blank unless both the match and the genre are reasonably sure."""
+    if not res.best or res.best.score < genre.MEDIUM: return ""
+    probe = SimpleNamespace(tags=track.tags, path=track.path, duration=track.duration, ids=track.ids, lookup=res)
+    try: ranked = (await genre.lookup(svc, probe, discogs, lastfm, lambda s: None))["ranked"]
+    except Exception: return ""                         # genre must never break the main lookup
+    if not ranked or ranked[0][0] < genre.MEDIUM: return ""
+    return ranked[0][2] or ranked[0][1]
+
 class LookupWorker(QThread):
     """Runs async lookups on its own event loop so the UI never blocks."""
     result = Signal(object, object)      # Track, LookupResult | Artwork | Exception
@@ -164,12 +175,15 @@ class LookupWorker(QThread):
     def run(self):
         async def main():
             async with self.factory(self.cfg) as svc:
+                keys = [str(settings().value(k, "") or "") for k in ("discogs/token", "lastfm/key")]
                 sem = asyncio.Semaphore(self.cfg.concurrency)
                 async def one(track, payload):
                     async with sem:
                         try:
                             r = await (svc.lookup(payload) if self.mode == "meta" else svc.find_artwork(*payload))
                         except Exception as e: r = e
+                        if self.mode == "meta" and not isinstance(r, Exception):
+                            r.genre = await suggest_genre(svc, track, r, *keys)
                         self.result.emit(track, r)
                 await asyncio.gather(*(one(t, p) for t, p in self.jobs))
         asyncio.run(main()); self.finished_all.emit()
@@ -475,7 +489,7 @@ class MainWindow(QMainWindow):
         self.conf_label = QLabel("Select tracks and click Lookup Metadata"); self.conf_label.setWordWrap(True)
         lay.addWidget(self.conf_label)
         form = _form(); self.prop = {}
-        for k, lbl in [("artist", "Artist"), ("title", "Title"), ("album", "Album"), ("year", "Original Year")]:
+        for k, lbl in [("artist", "Artist"), ("title", "Title"), ("album", "Album"), ("year", "Original Year"), ("genre", "Genre")]:
             e = QLineEdit(); e.textEdited.connect(lambda v, k=k: self._proposal_edited(k, v))
             self.prop[k] = e; form.addRow(lbl, e)
         self.year_kind = QLabel(""); self.year_kind.setWordWrap(True); form.addRow("Year type", self.year_kind)
@@ -741,7 +755,8 @@ class MainWindow(QMainWindow):
         self._set_choice(t, res.best); t.proposal_art = res.artwork
         self._refresh_track(t)
     def _set_choice(self, t, c):
-        t.proposal = None if c is None else {"artist": c.artist, "title": c.title, "album": c.album, "year": c.year_text, "_cand": c}
+        t.proposal = None if c is None else {"artist": c.artist, "title": c.title, "album": c.album, "year": c.year_text,
+                                            "genre": getattr(t.lookup, "genre", ""), "_cand": c}
     def do_artwork(self):
         ts = [t for t in (self.model.tracks[r] for r in self.targets()) if t.proposal]
         jobs = [(t, (t.proposal["_cand"], t.lookup.query)) for t in ts]
@@ -803,7 +818,7 @@ class MainWindow(QMainWindow):
             c = t.proposal["_cand"]
             if self.cfg.label(c.score) == "manual" and not t.manual_choice:
                 skipped.append(os.path.basename(t.path)); continue
-            for k in ("artist", "title", "album"):
+            for k in ("artist", "title", "album", "genre"):
                 v = t.proposal.get(k, "").strip()
                 if v: t.tags[k] = v
             y = t.proposal.get("year", "").strip()

@@ -8,3 +8,12 @@ def test_mapping_scoring_and_conflicts(tmp_path):
     assert genre.rank([("artist", "MusicBrainz", "trance")], m)[0][0] < genre.MEDIUM
     assert genre.rank([("discogs", "Discogs", "Tech House"), ("lastfm", "Last.fm", "Trance")], m)[0][0] < genre.MEDIUM
     assert genre.rank([("lastfm", "Last.fm", "Awesome")], m) == []
+
+def test_duration_is_ignored():
+    from lookup.config import LookupConfig
+    from lookup.models import Candidate
+    from lookup.normalize import build_query
+    from lookup.scoring import score
+    c = Candidate("musicbrainz", "1", "Artist", "Song", duration=190)
+    score(build_query({"artist": "Artist", "title": "Song"}, "", 255), c, LookupConfig())
+    assert c.score >= 90 and not any("duration" in f for f in c.flags)

@@ -98,7 +98,7 @@ class LookupService:
         sibs = [c for c in cands if c is not best and c.source == "musicbrainz"
                 and title_sim(c.base_title, best.base_title) >= 0.95 and artist_sim(c.artist, best.artist) >= 0.9
                 and version_compat(best.version, c.version)[0] >= 1.0
-                and (not c.duration or not best.duration or abs(c.duration - best.duration) <= 10)]
+                and (self.cfg.ignore_duration or not c.duration or not best.duration or abs(c.duration - best.duration) <= 10)]
         sibs.sort(key=lambda c: (_hint(c), c.first_release_date or "9999"))
         found = []
         for s in sibs[:self.cfg.sibling_lookups]:

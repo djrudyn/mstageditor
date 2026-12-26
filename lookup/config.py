@@ -20,6 +20,7 @@ class LookupConfig:
     mismatch_cap: float = 70.0        # max score when remix/extended/live version differs
     weights: dict = field(default_factory=lambda: {"title": 40, "artist": 30, "version": 15,
                                                     "duration": 15, "album": 5})
+    ignore_duration: bool = True     # DJ edits differ in length from the release
     duration_full_tol: float = 3.0    # seconds: full duration score
     duration_zero_tol: float = 20.0   # seconds: zero duration score
     enrich_top: int = 3               # full MusicBrainz lookups for the N best search hits
