@@ -1,0 +1,10 @@
+import genre
+
+def test_mapping_scoring_and_conflicts(tmp_path):
+    m = genre.mapping(str(tmp_path))
+    top = genre.rank([("discogs", "Discogs", "Deep House"), ("recording", "MusicBrainz", "deep house"),
+                      ("recording", "MusicBrainz", "electronic"), ("lastfm", "Last.fm", "seen live")], m)[0]
+    assert top[1:] == ("House", "Deep House") and top[0] >= genre.HIGH
+    assert genre.rank([("artist", "MusicBrainz", "trance")], m)[0][0] < genre.MEDIUM
+    assert genre.rank([("discogs", "Discogs", "Tech House"), ("lastfm", "Last.fm", "Trance")], m)[0][0] < genre.MEDIUM
+    assert genre.rank([("lastfm", "Last.fm", "Awesome")], m) == []

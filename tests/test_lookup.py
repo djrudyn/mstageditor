@@ -56,7 +56,7 @@ class FakeNet:
         self.calls.append(str(u))
         if self.fail_first: self.fail_first -= 1; return httpx.Response(503, headers={"Retry-After": "0"})
         if u.host == "musicbrainz.org":
-            assert "Tagger" in req.headers["User-Agent"]
+            assert "MSTagEditor" in req.headers["User-Agent"]
             if path == "/ws/2/recording":
                 q = qs["query"].lower(); hits = []
                 for k, ids in SEARCH.items():

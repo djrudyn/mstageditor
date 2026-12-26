@@ -1,6 +1,6 @@
 """Async HTTP with per-service rate limiting, retries/back-off, timeouts and a local cache."""
 from __future__ import annotations
-import asyncio, hashlib, json, os, random, sqlite3, time
+import asyncio, hashlib, json, os, random, sqlite3, threading, time
 from collections import Counter
 from urllib.parse import urlencode, urlparse
 import httpx
@@ -9,7 +9,7 @@ class LookupNetworkError(Exception): pass
 class LookupAuthError(Exception): pass
 
 HOST_KEYS = {"musicbrainz.org": "musicbrainz", "coverartarchive.org": "coverartarchive",
-             "itunes.apple.com": "itunes", "api.discogs.com": "discogs"}
+             "itunes.apple.com": "itunes", "api.acoustid.org": "acoustid", "ws.audioscrobbler.com": "lastfm", "api.discogs.com": "discogs"}
 
 def host_key(url: str) -> str:
     h = urlparse(url).hostname or ""
@@ -18,16 +18,18 @@ def host_key(url: str) -> str:
     return "images"
 
 class RateLimiter:
-    """Spaces request *starts* at least interval seconds apart (shared by all tasks)."""
+    """Spaces request *starts* at least interval seconds apart, across all tasks and threads."""
     def __init__(self, interval: float):
-        self.interval = interval; self._next = 0.0; self._lock = asyncio.Lock()
+        self.interval = interval; self._next = 0.0; self._lock = threading.Lock()
     async def wait(self):
-        async with self._lock:
-            now = time.monotonic()
-            if self._next > now: await asyncio.sleep(self._next - now)
-            self._next = max(now, self._next) + self.interval
+        with self._lock:                               # reserve a slot, then sleep outside the lock
+            now = time.monotonic(); start = max(now, self._next)
+            self._next = start + self.interval
+        if start > now: await asyncio.sleep(start - now)
     def penalize(self, seconds: float):
-        self._next = max(self._next, time.monotonic() + seconds)
+        with self._lock: self._next = max(self._next, time.monotonic() + seconds)
+
+_LIMITERS: dict = {}  # shared by every HttpClient, so parallel jobs obey one limit
 
 class Cache:
     def __init__(self, directory: str):
@@ -53,12 +55,10 @@ class HttpClient:
         self.cfg = cfg; self.cache = Cache(cfg.cache_dir); self.stats = Counter()
         self.client = httpx.AsyncClient(timeout=cfg.timeout, follow_redirects=True, transport=transport,
                                         headers={"User-Agent": cfg.user_agent, "Accept": "application/json"})
-        self.limiters: dict[str, RateLimiter] = {}
 
     def _limiter(self, key):
-        if key not in self.limiters:
-            self.limiters[key] = RateLimiter(self.cfg.rate_intervals.get(key, 0.5))
-        return self.limiters[key]
+        interval = self.cfg.rate_intervals.get(key, 0.5)
+        return _LIMITERS.setdefault((key, interval), RateLimiter(interval))
 
     def _backoff(self, attempt):
         return min(30.0, self.cfg.backoff_base * (2 ** attempt)) + random.random() * self.cfg.backoff_base * 0.3
@@ -91,6 +91,8 @@ class HttpClient:
         if r.status_code == 200:
             data = json.loads(r.content)            # iTunes sends text/javascript, so parse ourselves
             self.cache.put(ck, 200, r.content); return data
+        if host_key(url) == "acoustid" and r.status_code == 400:    # keep AcoustID's reason, don't cache it
+            raise LookupAuthError("AcoustID: " + r.json().get("error", {}).get("message", "bad request"))
         if r.status_code in (401, 403): raise LookupAuthError(f"{host_key(url)}: HTTP {r.status_code} (check API token)")
         if r.status_code in (400, 404): self.cache.put(ck, r.status_code, b"")
         return None

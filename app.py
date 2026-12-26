@@ -11,6 +11,8 @@ import tagcore as tc
 import serato
 import textcase
 import theme
+from audiotab import AudioTab
+from genretab import GenreTab
 from camelot import from_camelot, to_camelot
 from version import VERSION
 from lookup import LookupConfig, build_query
@@ -409,6 +411,8 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self._scroll(self._lookup_tab()), "Lookup")
         self.tabs.addTab(self._scroll(self._serato_tab()), "Cue Points")
         self.tabs.setDocumentMode(True); self.tabs.tabBar().setExpanding(True)
+        self.audio_tab = AudioTab(self); self.tabs.addTab(self.audio_tab, "Audio ID")
+        self.genre_tab = GenreTab(self); self.tabs.addTab(self.genre_tab, "Genre")
         side = QWidget(); sl = QVBoxLayout(side); sl.setContentsMargins(0, 0, 0, 0); sl.addWidget(self.tabs)
         split = QSplitter(); split.addWidget(self.view); split.addWidget(side)
         split.setStretchFactor(0, 3); split.setSizes([1000, 420])

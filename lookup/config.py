@@ -1,4 +1,5 @@
 from __future__ import annotations
+from version import VERSION
 import json, os, sys
 from dataclasses import dataclass, field, asdict
 
@@ -31,10 +32,10 @@ class LookupConfig:
     timeout: float = 12.0
     retries: int = 4
     backoff_base: float = 1.5
-    rate_intervals: dict = field(default_factory=lambda: {"musicbrainz": 1.1, "coverartarchive": 0.2,
+    rate_intervals: dict = field(default_factory=lambda: {"musicbrainz": 1.1, "acoustid": 0.34, "lastfm": 0.25, "coverartarchive": 0.2,
                                                            "itunes": 3.0, "discogs": 1.1, "images": 0.1})
     concurrency: int = 4
-    user_agent: str = "Tagger/0.3 ( https://github.com/your-name/tagger )"
+    user_agent: str = f"MSTagEditor/{VERSION} ( https://github.com/djrudyn/mstageditor )"
     discogs_token: str = ""
     use_discogs: bool = True
     use_itunes: bool = True
