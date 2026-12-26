@@ -40,7 +40,7 @@ def apply(app):
     app.setStyle("Fusion")
     p = QPalette()
     for role, c in [("Window", BG), ("WindowText", TEXT), ("Base", FIELD), ("AlternateBase", "#f7f8fa"),
-                    ("Text", TEXT), ("Button", PANEL), ("ButtonText", TEXT), ("Highlight", "#ffd6d6"),
+                    ("Text", TEXT), ("Button", PANEL), ("ButtonText", TEXT), ("Highlight", "#dce6fb"),
                     ("HighlightedText", TEXT), ("ToolTipBase", PANEL), ("ToolTipText", TEXT),
                     ("PlaceholderText", MUTED)]:
         p.setColor(getattr(QPalette, role), QColor(c))

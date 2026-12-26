@@ -1,5 +1,5 @@
 """PySide6 GUI for MS Tag Editor."""
-import asyncio, os, sys
+import asyncio, os, re, sys
 from PySide6.QtCore import QEvent, QItemSelectionModel, Qt, QAbstractTableModel, QModelIndex, QThread, Signal, QSettings, QSize
 from PySide6.QtGui import QColor, QIcon, QPixmap, QAction, QBrush, QKeySequence
 from PySide6.QtWidgets import (QApplication, QMainWindow, QTableView, QFileDialog, QWidget,
@@ -23,7 +23,7 @@ STATUS_COLORS = {"loaded": QColor("#1e5bd8"),    # blue  - loaded, nothing to sa
 CONF_COLORS = {"high": "#2e7d32", "medium": "#e09100", "manual": "#d32f2f"}
 KEEP = "<keep>"
 ASSETS = os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))), "assets")
-COLS = ["check", "file"] + tc.FIELDS + ["match"]
+COLS = ["check", "file"] + tc.FIELDS + ["match", "trackcolor"]
 SERATO_FIELDS = ["bpm", "key", "remixer", "grouping", "label"]
 
 def settings(): return QSettings("mstageditor", "MSTagEditor")
@@ -32,20 +32,49 @@ def default_service_factory(cfg):
     from lookup.service import LookupService
     return LookupService(cfg)
 
+_COLOURS = {}  # (path, modified time) -> Serato track colour, so files are read once
+
+def track_colour(t):
+    pending = t.cue_renames.get("color")
+    if pending: return "#" + pending
+    if t.ext != ".mp3": return ""
+    try: stamp = (t.path, os.path.getmtime(t.path))
+    except OSError: return ""
+    if stamp not in _COLOURS: _COLOURS[stamp] = serato.read(t.path).track_color
+    return _COLOURS[stamp]
+
+def sort_key(text):
+    m = re.match(r"\s*(\d+(?:\.\d+)?)(.*)", text)
+    return (0, float(m[1]), m[2].lower()) if m else (1, 0.0, text.lower())
+
 class TrackModel(QAbstractTableModel):
     checks_changed = Signal()
     def __init__(self):
         super().__init__(); self.tracks = []; self.checked = set()   # ids of checked Track objects
     def rowCount(self, p=QModelIndex()): return len(self.tracks)
     def columnCount(self, p=QModelIndex()): return len(COLS)
+    def sort(self, column, order=Qt.AscendingOrder):
+        if COLS[column] == "check": return              # that header checks / unchecks all
+        self.layoutAboutToBeChanged.emit()
+        old = self.persistentIndexList(); held = [self.tracks[i.row()] for i in old]
+        text = {id(t): str(self.data(self.index(r, column), Qt.EditRole) or "") for r, t in enumerate(self.tracks)}
+        filled = sorted((t for t in self.tracks if text[id(t)]), key=lambda t: sort_key(text[id(t)]),
+                        reverse=order == Qt.DescendingOrder)
+        self.tracks[:] = filled + [t for t in self.tracks if not text[id(t)]]   # blanks stay at the bottom
+        row = {id(t): r for r, t in enumerate(self.tracks)}
+        self.changePersistentIndexList(old, [self.index(row[id(t)], i.column()) for i, t in zip(old, held)])
+        self.layoutChanged.emit()
     def headerData(self, s, o, role=Qt.DisplayRole):
         if o != Qt.Horizontal: return None
         c = COLS[s]
         if role == Qt.DisplayRole:
-            return {"check": "☑", "file": "File", "match": "Match"}.get(c) or tc.LABELS[c]
+            return {"check": "☑", "file": "File", "match": "Match", "trackcolor": "Track Colour"}.get(c) or tc.LABELS[c]
         if role == Qt.ToolTipRole and c == "check": return "Click to check / uncheck all"
     def data(self, idx, role=Qt.DisplayRole):
         t = self.tracks[idx.row()]; c = COLS[idx.column()]
+        if c == "trackcolor":
+            if role in (Qt.DisplayRole, Qt.EditRole): return track_colour(t)
+            if role == Qt.DecorationRole: return QColor(track_colour(t)) if track_colour(t) else None
         if c == "check":
             if role == Qt.CheckStateRole: return Qt.Checked if id(t) in self.checked else Qt.Unchecked
             return None
@@ -61,7 +90,7 @@ class TrackModel(QAbstractTableModel):
     def flags(self, idx):
         f = super().flags(idx); c = COLS[idx.column()]
         if c == "check": return f | Qt.ItemIsUserCheckable
-        return f | Qt.ItemIsEditable if c not in ("file", "match") else f
+        return f | Qt.ItemIsEditable if c not in ("file", "match", "trackcolor") else f
     def setData(self, idx, value, role=Qt.EditRole):
         t = self.tracks[idx.row()]; c = COLS[idx.column()]
         if c == "check" and role == Qt.CheckStateRole:
@@ -372,6 +401,7 @@ class MainWindow(QMainWindow):
         self.view.setColumnWidth(0, 34); self.view.setColumnWidth(1, 240)
         st = settings().value("table/header")
         if st is not None: hh.restoreState(st)
+        hh.setSortIndicator(0, Qt.AscendingOrder); self.view.setSortingEnabled(True)
         self.view.selectionModel().selectionChanged.connect(self.on_select)
         self.model.checks_changed.connect(self._update_count)
         self.tabs = QTabWidget()

@@ -37,7 +37,7 @@ def test_lookup_apply_save_flow(win):
     id3 = ID3(p)
     assert str(id3["TDRC"].text[0]) == "1987" and id3.getall("APIC") and id3.getall("GEOB")
     assert not os.path.exists(os.path.join(os.path.dirname(p), tc.BACKUP_DIR))   # backup option removed
-    assert m.data(m.index(0, len(app.COLS) - 1)) == "85% Medium"   # 1s test file vs 213s recording -> duration penalty
+    assert m.data(m.index(0, app.COLS.index("match"))) == "85% Medium"   # 1s test file vs 213s recording -> duration penalty
 
 def test_serato_tab(win):
     w, p = win
