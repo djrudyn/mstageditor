@@ -4,13 +4,14 @@ from PySide6.QtCore import QEvent, QItemSelectionModel, Qt, QAbstractTableModel,
 from PySide6.QtGui import QColor, QIcon, QPixmap, QAction, QBrush, QKeySequence
 from PySide6.QtWidgets import (QApplication, QMainWindow, QTableView, QFileDialog, QWidget,
     QFormLayout, QLineEdit, QComboBox, QPushButton, QLabel, QVBoxLayout, QHBoxLayout, QGridLayout,
-    QSplitter, QColorDialog, QMessageBox, QInputDialog, QAbstractItemView, QToolBar, QTabWidget, QCheckBox,
+    QSplitter, QMenu, QColorDialog, QMessageBox, QInputDialog, QAbstractItemView, QToolBar, QTabWidget, QCheckBox,
     QPlainTextEdit, QDialog, QTableWidget, QTableWidgetItem, QDialogButtonBox, QTreeWidget, QTreeWidgetItem,
     QHeaderView, QStyledItemDelegate, QRadioButton, QGroupBox, QListWidget, QListWidgetItem, QListView, QScrollArea, QFrame)
 import tagcore as tc
 import serato
 import textcase
 import theme
+import serato_colors
 import genre
 from types import SimpleNamespace
 from audiotab import AudioTab
@@ -77,8 +78,9 @@ class TrackModel(QAbstractTableModel):
     def data(self, idx, role=Qt.DisplayRole):
         t = self.tracks[idx.row()]; c = COLS[idx.column()]
         if c == "trackcolor":
-            if role in (Qt.DisplayRole, Qt.EditRole): return track_colour(t)
-            if role == Qt.DecorationRole: return QColor(track_colour(t)) if track_colour(t) else None
+            value = track_colour(t)
+            if role in (Qt.DisplayRole, Qt.EditRole): return serato_colors.describe(value)[0]
+            if role == Qt.DecorationRole: return QColor(serato_colors.describe(value)[1]) if value else None
         if c == "check":
             if role == Qt.CheckStateRole: return Qt.Checked if id(t) in self.checked else Qt.Unchecked
             return None
@@ -654,14 +656,17 @@ class MainWindow(QMainWindow):
         finally: self._filling_cues = False
     def _pick_color(self):
         t = self._cue_track
-        current = self.color_button.text() if self.color_button.text().startswith("#") else "#ffffff"
-        c = QColorDialog.getColor(QColor(current), self, "Track colour")
-        if not c.isValid(): return
+        menu = QMenu(self)
+        for name, stored, shown in serato_colors.PALETTE:
+            swatch = QPixmap(14, 14); swatch.fill(QColor(shown))
+            menu.addAction(QIcon(swatch), name).setData(stored)
+        picked = menu.exec(self.color_button.mapToGlobal(self.color_button.rect().bottomLeft()))
+        if not picked: return
         sel = self.rows()
         ok = [r for r in sel if self.model.tracks[r].ext == ".mp3" and serato.can_rename(self.model.tracks[r].path)[0]]
         if len(sel) > 1 and QMessageBox.question(self, "Track colour",
                 f"Set the colour on {len(ok)} of {len(sel)} selected tracks?") != QMessageBox.Yes: return
-        for r in ok: self.model.tracks[r].cue_renames["color"] = c.name()[1:]
+        for r in ok: self.model.tracks[r].cue_renames["color"] = picked.data()[1:]
         self.model.refresh_rows(ok); self.show_serato(t)
 
     def _show_color(self, t):
@@ -670,9 +675,10 @@ class MainWindow(QMainWindow):
         if ok:
             pending = t.cue_renames.get("color")
             color = "#" + pending if pending else serato.read(t.path).track_color
-        self.color_button.setEnabled(ok); self.color_button.setText(color or "Not set")
-        ink = "black" if color and QColor(color).lightness() > 130 else "white"
-        self.color_button.setStyleSheet(f"background:{color}; color:{ink}" if color else "")
+        name, shown = serato_colors.describe(color)
+        self.color_button.setEnabled(ok); self.color_button.setText(name or "Not set")
+        ink = "white" if shown and QColor(shown).lightness() < 140 else "black"
+        self.color_button.setStyleSheet(f"background:{shown}; color:{ink}" if shown else "")
 
     def _show_serato(self, t):
         self._show_color(t)

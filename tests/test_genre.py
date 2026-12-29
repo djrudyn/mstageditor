@@ -17,3 +17,8 @@ def test_duration_is_ignored():
     c = Candidate("musicbrainz", "1", "Artist", "Song", duration=190)
     score(build_query({"artist": "Artist", "title": "Song"}, "", 255), c, LookupConfig())
     assert c.score >= 90 and not any("duration" in f for f in c.flags)
+
+def test_serato_palette():
+    import serato_colors as c
+    assert len(c.PALETTE) == 21 and len({p[1] for p in c.PALETTE}) == 21
+    assert c.describe("#FF9999") == ("Red", "#993333")
