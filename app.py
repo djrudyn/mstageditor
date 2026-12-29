@@ -139,7 +139,8 @@ class BulkEditDelegate(QStyledItemDelegate):
         super().__init__(window); self.window = window; self._asking = False
     def setModelData(self, editor, model, index):
         if self._asking: return
-        w = self.window; key = COLS[index.column()]; rows = w.rows()
+        w = self.window; key = COLS[index.column()]; rows = w.rows(); ticked = w.model.checked_rows()
+        if index.row() in ticked: rows = sorted(set(rows) | set(ticked))     # ticked tracks count too
         value = str(editor.property(editor.metaObject().userProperty().name()) or "").strip()
         if value == str(index.data(Qt.EditRole) or ""): return
         if value and ((key == "rating" and value not in ("0", "1", "2", "3", "4", "5"))
@@ -465,6 +466,7 @@ class MainWindow(QMainWindow):
             if k == "rating": e.addItems(["", KEEP, "0", "1", "2", "3", "4", "5"])
             else: e.setEditable(True)
             e.currentTextChanged.connect(self._tags_form_changed)
+            if e.isEditable(): e.lineEdit().returnPressed.connect(self._panel_enter)
             self.editors[k] = e; form.addRow(tc.LABELS[k], e)
         lay.addLayout(form)
         self.tags_apply = QPushButton("Apply"); self.tags_apply.setObjectName("primary")
@@ -488,19 +490,31 @@ class MainWindow(QMainWindow):
         lay.addLayout(g)
         self.conf_label = QLabel("Select tracks and click Lookup Metadata"); self.conf_label.setWordWrap(True)
         lay.addWidget(self.conf_label)
-        form = _form(); self.prop = {}
+        form = _form(); self.prop = {}; self.use = {}
         for k, lbl in [("artist", "Artist"), ("title", "Title"), ("album", "Album"), ("year", "Original Year"), ("genre", "Genre")]:
             e = QLineEdit(); e.textEdited.connect(lambda v, k=k: self._proposal_edited(k, v))
-            self.prop[k] = e; form.addRow(lbl, e)
+            self.prop[k] = e; form.addRow(self._tick(k, lbl), e)
         self.year_kind = QLabel(""); self.year_kind.setWordWrap(True); form.addRow("Year type", self.year_kind)
         lay.addLayout(form)
         self.notes = QPlainTextEdit(); self.notes.setReadOnly(True); self.notes.setMaximumHeight(110); lay.addWidget(self.notes)
-        self.found_art = QLabel("No artwork found"); self.found_art.setFixedSize(200, 200)
-        self.found_art.setAlignment(Qt.AlignCenter); self.found_art.setObjectName("cover")
-        lay.addWidget(self.found_art)
+        arts = QHBoxLayout(); lay.addLayout(arts)
+        def art_box(title, empty):
+            col = QVBoxLayout(); col.addWidget(QLabel(title)); box = QLabel(empty); box.setFixedSize(160, 160)
+            box.setAlignment(Qt.AlignCenter); box.setObjectName("cover"); col.addWidget(box); arts.addLayout(col)
+            return box
+        self.current_art = art_box("Current artwork", "No cover")
+        self.found_art = art_box("New artwork", "No artwork found")
+        arts.addStretch()
+        lay.addWidget(self._tick("artwork", "Replace artwork with the new one"))
         self.art_info = QLabel(""); self.art_info.setWordWrap(True); lay.addWidget(self.art_info)
         rb = QPushButton("Replace Artwork…"); rb.clicked.connect(self.replace_found_art); lay.addWidget(rb)
         lay.addStretch(); return w
+
+    def _tick(self, k, text):
+        """A remembered check box: only ticked fields are written by Apply Metadata."""
+        box = QCheckBox(text); box.setChecked(str(settings().value(f"apply/{k}", "1")) == "1")
+        box.toggled.connect(lambda on, k=k: settings().setValue(f"apply/{k}", "1" if on else "0"))
+        self.use[k] = box; return box
 
     def _serato_tab(self):
         w = QWidget(); lay = QVBoxLayout(w)
@@ -594,11 +608,20 @@ class MainWindow(QMainWindow):
         return {k: from_camelot(e.currentText()) if k == "key" else e.currentText() for k, e in self.editors.items()
                 if e.currentText() != self._tags_initial.get(k, "") and e.currentText() != KEEP}
     def _tags_form_changed(self, *_):
-        n = len(self._tags_changes()); self.tags_apply.setVisible(bool(n) and bool(self.rows()))
+        n = len(self._tags_changes()); self.tags_apply.setVisible(bool(n) and bool(self.targets()))
         self.tags_apply.setText(f"Apply ({n} field{'s' if n != 1 else ''})")
+    def _panel_enter(self):
+        """Enter in the Tags panel: confirm before changing several tracks."""
+        rows = self.targets(); changes = self._tags_changes()
+        if not rows or not changes: return
+        what = ", ".join(f"{tc.LABELS[k]} to “{from_camelot(v) if k == 'key' else v}”" for k, v in changes.items())
+        if len(rows) > 1 and QMessageBox.question(self, "Change selected tracks",
+                f"Change {what} on {len(rows)} selected tracks?") != QMessageBox.Yes: return
+        self.apply_batch()
+
     def apply_batch(self):
         """Apply only the fields the user changed, to the highlighted (or checked) tracks."""
-        rows = self.rows() or self.targets(); changes = self._tags_changes()
+        rows = self.targets(); changes = self._tags_changes()
         if not rows or not changes: return
         for k, v in changes.items():
             if k == "rating" and v == "0": v = ""
@@ -770,6 +793,7 @@ class MainWindow(QMainWindow):
         if t is self.current(): self.show_lookup(t)
     def show_lookup(self, t):
         res = t.lookup if t else None; p = t.proposal if t else None
+        self._pix(self.current_art, t.cover if t else None, "No cover")
         for k, e in self.prop.items(): e.setText(p.get(k, "") if p else "")
         if not res:
             self.conf_label.setText("Select tracks and click Lookup Metadata"); self.year_kind.setText("")
@@ -819,11 +843,12 @@ class MainWindow(QMainWindow):
             if self.cfg.label(c.score) == "manual" and not t.manual_choice:
                 skipped.append(os.path.basename(t.path)); continue
             for k in ("artist", "title", "album", "genre"):
+                if not self.use[k].isChecked(): continue
                 v = t.proposal.get(k, "").strip()
                 if v: t.tags[k] = v
             y = t.proposal.get("year", "").strip()
-            if y.isdigit() and len(y) == 4: t.tags["year"] = y   # "Unknown" never overwrites
-            if t.proposal_art: t.cover, t.cover_mime = t.proposal_art.data, t.proposal_art.mime or "image/jpeg"
+            if self.use["year"].isChecked() and y.isdigit() and len(y) == 4: t.tags["year"] = y   # "Unknown" never overwrites
+            if t.proposal_art and self.use["artwork"].isChecked(): t.cover, t.cover_mime = t.proposal_art.data, t.proposal_art.mime or "image/jpeg"
             applied.append(r)
         self.model.refresh_rows(applied); self.on_select()
         msg = f"Applied to {len(applied)} track(s) — click Save Changes to write"

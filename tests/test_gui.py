@@ -143,3 +143,15 @@ def test_rename_cue_in_gui(win):
     assert t.status == "saved" and serato.read(p).cues[0].name == "Vocal In"
     w.cue_tree.topLevelItem(0).setText(3, "Again"); w.revert()
     assert t.cue_renames == {} and t.status == "saved"
+
+def test_apply_only_ticked_fields(tmp_path):
+    from PySide6.QtWidgets import QApplication
+    import types, app, tagcore as tc
+    QApplication.instance() or QApplication([])
+    w = app.MainWindow(); t = tc.Track(str(tmp_path / "a.mp3"))
+    t.tags = {"artist": "Old", "title": "Old"}; t.original = dict(t.tags); w.model.add([t])
+    t.proposal = {"artist": "New", "title": "New", "_cand": types.SimpleNamespace(score=99)}
+    t.proposal_art = types.SimpleNamespace(data=b"x", mime="image/png")
+    w.use["title"].setChecked(False); w.use["artwork"].setChecked(False)
+    w.targets = lambda: [0]; w.on_select = lambda: None; w.apply_metadata()
+    assert (t.tags["artist"], t.tags["title"], t.cover) == ("New", "Old", None)
