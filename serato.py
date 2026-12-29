@@ -15,6 +15,7 @@ and tag saves leave them byte-for-byte untouched.
 from __future__ import annotations
 import base64, struct
 from dataclasses import dataclass, field
+from mutagen.id3 import GEOB, ID3NoHeaderError
 from mutagen.id3 import ID3, ID3NoHeaderError
 
 @dataclass
@@ -250,6 +251,16 @@ def can_rename(path: str):
     except SeratoWriteError as e: return False, str(e)
     return True, ""
 
+def can_set_color(path: str):
+    """Colour can also be added to a file that has no Serato cue data at all."""
+    ok, why = can_rename(path)
+    if ok: return ok, why
+    try: id3 = ID3(path)
+    except ID3NoHeaderError: return True, ""
+    except Exception as e: return False, f"unreadable tag ({e})"
+    if any(x.desc in ("Serato Markers2", "Serato Markers_") for x in id3.getall("GEOB")): return False, why
+    return True, ""
+
 def _legacy_color(data: bytes, color: str) -> bytes:
     """Set the track colour footer of the legacy 'Markers_' frame (four 7-bit bytes)."""
     i = 6 + int.from_bytes(data[2:6], "big") * 22
@@ -260,8 +271,13 @@ def _legacy_color(data: bytes, color: str) -> bytes:
 def apply_cue_renames(path: str, names: dict):
     """Rewrite only the Markers2 GEOB in an MP3 (used on the temp copy during a safe save)."""
     if not names: return
-    id3 = ID3(path)
+    try: id3 = ID3(path)
+    except ID3NoHeaderError: id3 = ID3()
     frames = [x for x in id3.getall("GEOB") if x.desc == "Serato Markers2"]
+    if not frames and set(names) == {"color"} and can_set_color(path)[0]:
+        id3.add(GEOB(encoding=0, mime="application/octet-stream", desc="Serato Markers2",
+                     data=build_markers2(color=names["color"])))
+        frames = [x for x in id3.getall("GEOB") if x.desc == "Serato Markers2"]
     if not frames: raise SeratoWriteError("no Serato Markers2 data")
     frames[0].data = rename_cues_payload(frames[0].data, names)
     color = names.get("color")

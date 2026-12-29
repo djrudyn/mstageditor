@@ -1,7 +1,7 @@
 """PySide6 GUI for MS Tag Editor."""
 import asyncio, os, re, sys
 from PySide6.QtCore import QEvent, QItemSelectionModel, Qt, QAbstractTableModel, QModelIndex, QThread, Signal, QSettings, QSize
-from PySide6.QtGui import QColor, QIcon, QPixmap, QAction, QBrush, QKeySequence
+from PySide6.QtGui import QCursor, QColor, QIcon, QPixmap, QAction, QBrush, QKeySequence
 from PySide6.QtWidgets import (QApplication, QMainWindow, QTableView, QFileDialog, QWidget,
     QFormLayout, QLineEdit, QComboBox, QPushButton, QLabel, QVBoxLayout, QHBoxLayout, QGridLayout,
     QSplitter, QMenu, QColorDialog, QMessageBox, QInputDialog, QAbstractItemView, QToolBar, QTabWidget, QCheckBox,
@@ -16,7 +16,7 @@ import genre
 from types import SimpleNamespace
 from audiotab import AudioTab
 from genretab import GenreTab
-from camelot import from_camelot, to_camelot
+from camelot import from_camelot, key_colour, to_camelot
 from version import VERSION
 from lookup import LookupConfig, build_query
 from lookup.models import Artwork
@@ -77,6 +77,9 @@ class TrackModel(QAbstractTableModel):
         if role == Qt.ToolTipRole and c == "check": return "Click to check / uncheck all"
     def data(self, idx, role=Qt.DisplayRole):
         t = self.tracks[idx.row()]; c = COLS[idx.column()]
+        if c == "key" and role == Qt.DecorationRole:
+            colour = key_colour(t.tags.get("key", ""))
+            return QColor(colour) if colour else None
         if c == "trackcolor":
             value = track_colour(t)
             if role in (Qt.DisplayRole, Qt.EditRole): return serato_colors.describe(value)[0]
@@ -420,6 +423,7 @@ class MainWindow(QMainWindow):
         self.view.setColumnWidth(0, 34); self.view.setColumnWidth(1, 240)
         st = settings().value("table/header")
         if st is not None: hh.restoreState(st)
+        self.view.doubleClicked.connect(self._cell_double_clicked)
         hh.setSortIndicator(0, Qt.AscendingOrder); self.view.setSortingEnabled(True)
         self.view.selectionModel().selectionChanged.connect(self.on_select)
         self.model.checks_changed.connect(self._update_count)
@@ -654,29 +658,38 @@ class MainWindow(QMainWindow):
         self._filling_cues = True
         try: self._show_serato(t)
         finally: self._filling_cues = False
-    def _pick_color(self):
-        t = self._cue_track
+    def _cell_double_clicked(self, index):
+        if COLS[index.column()] == "trackcolor":
+            self._pick_color(at=QCursor.pos())
+
+    def _color_rows(self):
+        rows = self.rows(); ticked = self.model.checked_rows()
+        return sorted(set(rows) | set(ticked)) if set(rows) & set(ticked) else rows
+
+    def _pick_color(self, *_, at=None):
         menu = QMenu(self)
         for name, stored, shown in serato_colors.PALETTE:
             swatch = QPixmap(14, 14); swatch.fill(QColor(shown))
             menu.addAction(QIcon(swatch), name).setData(stored)
-        picked = menu.exec(self.color_button.mapToGlobal(self.color_button.rect().bottomLeft()))
+        picked = menu.exec(at or self.color_button.mapToGlobal(self.color_button.rect().bottomLeft()))
         if not picked: return
-        sel = self.rows()
-        ok = [r for r in sel if self.model.tracks[r].ext == ".mp3" and serato.can_rename(self.model.tracks[r].path)[0]]
+        sel = self._color_rows()
+        ok = [r for r in sel if self.model.tracks[r].ext == ".mp3" and serato.can_set_color(self.model.tracks[r].path)[0]]
         if len(sel) > 1 and QMessageBox.question(self, "Track colour",
                 f"Set the colour on {len(ok)} of {len(sel)} selected tracks?") != QMessageBox.Yes: return
         for r in ok: self.model.tracks[r].cue_renames["color"] = picked.data()[1:]
-        self.model.refresh_rows(ok); self.show_serato(t)
+        self.model.refresh_rows(ok); self.show_serato(self.current())
+        self.statusBar().showMessage(f"Colour set on {len(ok)} track(s). Click Save to write")
 
     def _show_color(self, t):
-        ok = bool(t) and t.ext == ".mp3" and serato.can_rename(t.path)[0]
+        ok, why = serato.can_set_color(t.path) if t and t.ext == ".mp3" else (False, "MP3 files only")
         color = ""
         if ok:
             pending = t.cue_renames.get("color")
             color = "#" + pending if pending else serato.read(t.path).track_color
         name, shown = serato_colors.describe(color)
-        self.color_button.setEnabled(ok); self.color_button.setText(name or "Not set")
+        self.color_button.setEnabled(ok); self.color_button.setText(name or ("Not set - click to choose" if ok else "Not available"))
+        self.color_button.setToolTip("" if ok else why)
         ink = "white" if shown and QColor(shown).lightness() < 140 else "black"
         self.color_button.setStyleSheet(f"background:{shown}; color:{ink}" if shown else "")
 
