@@ -22,3 +22,8 @@ def test_serato_palette():
     import serato_colors as c
     assert len(c.PALETTE) == 21 and len({p[1] for p in c.PALETTE}) == 21
     assert c.describe("#FF9999") == ("Red", "#993333")
+
+def test_key_colours():
+    from camelot import key_colour
+    assert key_colour("") == "" and key_colour("junk") == ""
+    assert key_colour("Am") == "#f754f0" and key_colour("C") == "#ab39a7" and key_colour("Abm") == "#65dd9a"
