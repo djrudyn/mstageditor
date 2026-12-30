@@ -4,7 +4,7 @@ from PySide6.QtCore import QEvent, QItemSelectionModel, Qt, QAbstractTableModel,
 from PySide6.QtGui import QCursor, QColor, QIcon, QPixmap, QAction, QBrush, QKeySequence
 from PySide6.QtWidgets import (QApplication, QMainWindow, QTableView, QFileDialog, QWidget,
     QFormLayout, QLineEdit, QComboBox, QPushButton, QLabel, QVBoxLayout, QHBoxLayout, QGridLayout,
-    QSplitter, QMenu, QColorDialog, QMessageBox, QInputDialog, QAbstractItemView, QToolBar, QTabWidget, QCheckBox,
+    QSplitter, QProgressBar, QMenu, QColorDialog, QMessageBox, QInputDialog, QAbstractItemView, QToolBar, QTabWidget, QCheckBox,
     QPlainTextEdit, QDialog, QTableWidget, QTableWidgetItem, QDialogButtonBox, QTreeWidget, QTreeWidgetItem,
     QHeaderView, QStyledItemDelegate, QRadioButton, QGroupBox, QListWidget, QListWidgetItem, QListView, QScrollArea, QFrame)
 import tagcore as tc
@@ -439,7 +439,9 @@ class MainWindow(QMainWindow):
         split.setStretchFactor(0, 3); split.setSizes([1000, 420])
         central = QWidget(); cl = QVBoxLayout(central); cl.setContentsMargins(0, 0, 0, 0); cl.setSpacing(0)
         footer = QLabel(f"Developed by Major Soundz - V {VERSION}"); footer.setObjectName("footer")
-        footer.setAlignment(Qt.AlignCenter); cl.addWidget(split, 1); cl.addWidget(footer); self.setCentralWidget(central)
+        footer.setAlignment(Qt.AlignCenter); cl.addWidget(split, 1)
+        self.progress = QProgressBar(); self.progress.setFormat("%v of %m tracks"); self.progress.setAlignment(Qt.AlignCenter)
+        self.progress.hide(); cl.addWidget(self.progress); cl.addWidget(footer); self.setCentralWidget(central)
         tb = QToolBar("Main"); tb.setMovable(False); self.addToolBar(tb)
         logo = QLabel(); logo.setObjectName("logo")
         pm = QPixmap(os.path.join(ASSETS, "logo.png")); ratio = self.devicePixelRatioF()
@@ -491,7 +493,7 @@ class MainWindow(QMainWindow):
         self.btn = {}
         for i, (name, fn) in enumerate([("Lookup Metadata", self.do_lookup), ("Find Album Artwork", self.do_artwork),
                                         ("View Alternative Matches", self.view_alternatives),
-                                        ("Apply Metadata", self.apply_metadata), ("Save Changes", self.save)]):
+                                        ("Apply Metadata", self.apply_current), ("Save Changes", self.save_current)]):
             b = QPushButton(name); b.clicked.connect(fn); self.btn[name] = b; g.addWidget(b, i // 2, i % 2)
         lay.addLayout(g)
         self.conf_label = QLabel("Select tracks and click Lookup Metadata"); self.conf_label.setWordWrap(True)
@@ -782,10 +784,14 @@ class MainWindow(QMainWindow):
         self._pending = len(jobs)
         w.result.connect(self._on_result if mode == "meta" else self._on_art)
         w.finished_all.connect(lambda: self._done(w, on_done_msg))
+        self.progress.setRange(0, len(jobs) if len(jobs) > 1 else 0)     # one track: a moving "busy" bar
+        self.progress.setValue(0); self.progress.show()
+        w.result.connect(lambda *_: self.progress.setValue(self.progress.value() + 1))
         self.statusBar().showMessage(f"Looking up {len(jobs)} track(s)…"); w.start()
     def _done(self, w, msg):
         for b in self.btn.values(): b.setEnabled(True)
         self.statusBar().showMessage(msg); w.wait(); self.workers.remove(w)
+        if not self.workers: self.progress.hide()
     def do_lookup(self):
         ts = [self.model.tracks[r] for r in self.targets()]
         jobs = [(t, build_query(t.tags, t.path, t.duration, t.ids)) for t in ts]
@@ -852,6 +858,19 @@ class MainWindow(QMainWindow):
         data = open(f, "rb").read(); mime, w, h = image_info(data)
         t.proposal_art = Artwork(data, mime or "image/jpeg", w, h, f"Manual: {os.path.basename(f)}")
         self.show_lookup(t)
+    def apply_current(self):
+        """Lookup tab: apply the ticked fields, as shown, to the one highlighted track.
+        No score threshold here: you are looking at this track and chose to apply it."""
+        t = self.current()
+        if not t: return
+        values = {k: e.text().strip() for k, e in self.prop.items() if self.use[k].isChecked()}
+        for k, v in values.items():
+            if v and (k != "year" or (v.isdigit() and len(v) == 4)): t.tags[k] = v
+        art = t.proposal_art if self.use["artwork"].isChecked() else None
+        if art: t.cover, t.cover_mime = art.data, art.mime or "image/jpeg"
+        self.model.refresh_rows([self.model.tracks.index(t)]); self.on_select()
+        self.statusBar().showMessage(f"Applied to {os.path.basename(t.path)} — click Save Changes to write")
+
     def apply_metadata(self):
         """Copy the (user-editable) proposal into the tags. Nothing touches the file until Save."""
         applied, skipped = [], []
@@ -896,9 +915,14 @@ class MainWindow(QMainWindow):
                                     "You have edited fields in the side panel but not clicked Apply.\nApply them before saving?") == QMessageBox.Yes:
                 if not self.tags_apply.isHidden(): self.apply_batch()
                 if not self.serato_apply.isHidden(): self.apply_serato()
+    def save_current(self):
+        t = self.current()
+        if t: self._save(only=t)
     def save(self):
+        self._save()
+    def _save(self, only=None):
         self._commit_pending_edits()
-        todo = [i for i, t in enumerate(self.model.tracks) if t.dirty]
+        todo = [i for i, t in enumerate(self.model.tracks) if t.dirty and (only is None or t is only)]
         errors = []
         for i in todo:
             try: tc.save(self.model.tracks[i])
