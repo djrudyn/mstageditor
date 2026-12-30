@@ -31,6 +31,8 @@ QHeaderView::section {{ background:{PANEL}; color:{MUTED}; border:0; border-righ
 QTabWidget::pane {{ border:0; border-top:1px solid {LINE}; }}
 QTabBar::tab {{ color:{MUTED}; background:{PANEL}; padding:9px 0; border-bottom:2px solid {LINE}; }}
 QTabBar::tab:selected {{ color:white; background:#d32f2f; border-bottom-color:#d32f2f; font-weight:bold; }}
+QProgressBar {{ background:{PANEL}; color:{TEXT}; border:1px solid {LINE}; border-radius:6px; text-align:center; }}
+QProgressBar::chunk {{ background:#25f53a; border-radius:5px; }}
 QSplitter::handle {{ background:{LINE}; width:1px; }}
 QStatusBar {{ background:{PANEL}; color:{MUTED}; }}
 QLabel#cover {{ background:{FIELD}; color:{MUTED}; border:1px solid {LINE}; border-radius:8px; }}
