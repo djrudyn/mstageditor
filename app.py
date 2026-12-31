@@ -14,7 +14,8 @@ import theme
 import serato_colors
 import genre
 from types import SimpleNamespace
-from audiotab import AudioTab
+from audiotab import AudioTab, Worker
+import artsearch
 from genretab import GenreTab
 from camelot import from_camelot, key_colour, to_camelot
 from version import VERSION
@@ -496,6 +497,7 @@ class MainWindow(QMainWindow):
                                         ("Apply Metadata", self.apply_current), ("Save Changes", self.save_current)]):
             b = QPushButton(name); b.clicked.connect(fn); self.btn[name] = b; g.addWidget(b, i // 2, i % 2)
         lay.addLayout(g)
+        b = QPushButton("Search Artwork by Artist + Title"); b.clicked.connect(self.search_artwork); lay.addWidget(b)
         self.conf_label = QLabel("Select tracks and click Lookup Metadata"); self.conf_label.setWordWrap(True)
         lay.addWidget(self.conf_label)
         form = _form(); self.prop = {}; self.use = {}
@@ -810,6 +812,26 @@ class MainWindow(QMainWindow):
         jobs = [(t, (t.proposal["_cand"], t.lookup.query)) for t in ts]
         if not jobs: QMessageBox.information(self, "Artwork", "Run Lookup Metadata first."); return
         self._run(jobs, "art", f"Artwork search finished for {len(jobs)} track(s)")
+    def search_artwork(self):
+        """Artwork for the highlighted track from its current tags; no lookup needed."""
+        t = self.current()
+        if not t or (getattr(self, "art_worker", None) and self.art_worker.isRunning()): return
+        self._commit_pending_edits()
+        self.progress.setRange(0, 0); self.progress.show()
+        self.art_worker = Worker(self, [t], artsearch.search)
+        self.art_worker.step.connect(self.statusBar().showMessage); self.art_worker.done.connect(self._art_found)
+        self.art_worker.finished.connect(self.progress.hide); self.art_worker.start()
+
+    def _art_found(self, t, results):
+        if t not in self.model.tracks: return
+        if isinstance(results, Exception): QMessageBox.warning(self, "Artwork", str(results)); return
+        if not results: QMessageBox.information(self, "Artwork", "No artwork found for this artist and title."); return
+        art = artsearch.choose(self, results)
+        if not art: return
+        t.proposal_art = art
+        if t is self.current(): self.show_lookup(t)
+        self.statusBar().showMessage("Tick 'Replace artwork', click Apply Metadata, then Save Changes")
+
     def _on_art(self, t, art):
         if isinstance(art, Artwork): t.proposal_art = art
         self._refresh_track(t)
@@ -822,7 +844,10 @@ class MainWindow(QMainWindow):
         for k, e in self.prop.items(): e.setText(p.get(k, "") if p else "")
         if not res:
             self.conf_label.setText("Select tracks and click Lookup Metadata"); self.year_kind.setText("")
-            self.notes.setPlainText(""); self._pix(self.found_art, None, "No artwork found"); self.art_info.setText(""); return
+            self.notes.setPlainText("")
+            a = t.proposal_art if t else None                      # artwork can be found without a lookup
+            self._pix(self.found_art, a.data if a else None, "No artwork found")
+            self.art_info.setText(f"{a.size_label} · {a.source}" if a else ""); return
         if res.error and not res.best: self.conf_label.setText(f"<span style='color:#d32f2f'>{res.error}</span>")
         elif not p: self.conf_label.setText("No match found — edit tags manually")
         else:
